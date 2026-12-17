@@ -15,6 +15,9 @@ class ProctoringTracker
         'movement' => 'Cambio de posición o alejamiento',
         'multiple_people' => 'Más de una persona en cámara',
         'camera_off' => 'Cámara interrumpida',
+        'cell_phone' => 'Teléfono detectado en cámara',
+        'book' => 'Libro o apuntes detectados en cámara',
+        'laptop' => 'Dispositivo adicional detectado en cámara',
     ];
 
     public function maxStrikes(): int

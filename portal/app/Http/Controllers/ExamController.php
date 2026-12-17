@@ -223,6 +223,9 @@ class ExamController extends Controller
             ->post('/presence')->throw()->json();
         $people = (int) ($result['people'] ?? 0);
         $detections = is_array($result['detections'] ?? null) ? $result['detections'] : [];
+        $prohibited = is_array($result['prohibited'] ?? null) ? $result['prohibited'] : [];
+        $allowedProhibited = ['cell_phone', 'book', 'laptop'];
+        $prohibitedKind = collect($prohibited)->first(fn ($item) => in_array($item, $allowedProhibited, true));
         $kind = match (true) {
             $people === 0 => 'out_of_frame',
             $people > 1 => 'multiple_people',
@@ -233,8 +236,9 @@ class ExamController extends Controller
         $center = $result['center'] ?? null;
         $recent = now()->timestamp - ($previous['at'] ?? 0) <= 8;
         $tooFar = false;
-        if ($people === 1 && isset($detections[0]['box']) && count($detections[0]['box']) === 4) {
-            [$x1, $y1, $x2, $y2] = $detections[0]['box'];
+        $personBox = collect($detections)->first(fn ($det) => ($det['kind'] ?? 'person') === 'person' && isset($det['box']) && count($det['box']) === 4);
+        if ($people === 1 && $personBox) {
+            [$x1, $y1, $x2, $y2] = $personBox['box'];
             $tooFar = ($y2 - $y1) < 0.22 && ($x2 - $x1) < 0.14;
         }
         // Compara el centro normalizado de la persona entre muestras consecutivas o si se alejó demasiado.
@@ -243,7 +247,7 @@ class ExamController extends Controller
             || ($tooFar && ($previous['too_far'] ?? false) && $recent);
         $repeated = $kind && ($previous['kind'] ?? null) === $kind
             && now()->timestamp - ($previous['at'] ?? 0) <= 8;
-        $alert = $movement ? 'movement' : ($repeated ? $kind : null);
+        $alert = $prohibitedKind ?: ($movement ? 'movement' : ($repeated ? $kind : null));
 
         if ($alert && (! $recent || ($previous['logged'] ?? null) !== $alert)) {
             $summary = $tracker->record($attempt, $alert);
@@ -261,6 +265,7 @@ class ExamController extends Controller
         return response()->json([
             'warning' => $alert,
             'people' => $people,
+            'prohibited' => $prohibited,
             'detections' => $detections,
             ...$summary,
         ]);

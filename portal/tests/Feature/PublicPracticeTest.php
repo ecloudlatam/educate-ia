@@ -135,7 +135,16 @@ class PublicPracticeTest extends TestCase
                 ->push(['people' => 1, 'center' => [.5, .5], 'detections' => [['label' => 'Persona', 'confidence' => 0.94, 'box' => [0.25, 0.1, 0.75, 0.9]]]])
                 ->push(['people' => 1, 'center' => [.8, .5], 'detections' => [['label' => 'Persona', 'confidence' => 0.91, 'box' => [0.55, 0.1, 0.95, 0.9]]]])
                 ->push(['people' => 0, 'detections' => []])
-                ->push(['people' => 0, 'detections' => []]),
+                ->push(['people' => 0, 'detections' => []])
+                ->push([
+                    'people' => 1,
+                    'center' => [.5, .5],
+                    'prohibited' => ['cell_phone'],
+                    'detections' => [
+                        ['kind' => 'person', 'label' => 'Persona', 'confidence' => 0.92, 'box' => [0.2, 0.1, 0.75, 0.9], 'prohibited' => false],
+                        ['kind' => 'cell_phone', 'label' => 'Teléfono', 'confidence' => 0.88, 'box' => [0.55, 0.45, 0.78, 0.85], 'prohibited' => true],
+                    ],
+                ]),
         ]);
         $this->get($url)->assertOk()
             ->assertSee('Condiciones de la evaluación')
@@ -187,7 +196,14 @@ class PublicPracticeTest extends TestCase
 
         // Same cédula cannot re-enter the suspended link, while another cédula can
         $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->assertSessionHasErrors('cedula');
-        $this->post($url, ['cedula' => '0200000000', 'consent' => '1'])->assertRedirect();
+        $otherBase = $this->post($url, ['cedula' => '0200000000', 'consent' => '1'])->assertRedirect()->headers->get('Location');
+
+        $this->postJson($otherBase.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', 'cell_phone')
+            ->assertJsonPath('prohibited.0', 'cell_phone')
+            ->assertJsonPath('strikes', 1)
+            ->assertJsonPath('suspended', false);
     }
 
     public function test_one_call_confirmation_expiry_and_private_results(): void

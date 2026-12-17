@@ -6,7 +6,7 @@
 @if(!empty($attempt->suspended_at))
 <div role="alert" style="padding:1rem 1.25rem;background:#fef2f2;border:1px solid #fecaca;border-radius:12px;color:#991b1b;margin:1rem 0">
     <strong>Evaluación suspendida automáticamente</strong> · {{ date('d/m/Y H:i:s', $attempt->suspended_at) }}
-    ({{ match($attempt->suspension_reason){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición o alejamiento','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }})
+    ({{ \App\Services\ProctoringTracker::LABELS[$attempt->suspension_reason] ?? 'Infracción de supervisión' }})
 </div>
 @endif
 <x-filament::section>
@@ -31,7 +31,7 @@
 <x-filament::section>
     <x-slot name="heading">Avisos de cámara ({{ count($warnings) }})</x-slot>
     <ul>@forelse ($warnings as $warning)
-        <li>{{ date('H:i:s', $warning->observed_at) }} · @if(!empty($warning->strike))Aviso {{ $warning->strike }} · @endif{{ match($warning->kind){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición o alejamiento','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }}</li>
+        <li>{{ date('H:i:s', $warning->observed_at) }} · @if(!empty($warning->strike))Aviso {{ $warning->strike }} · @endif{{ \App\Services\ProctoringTracker::LABELS[$warning->kind] ?? $warning->kind }}</li>
     @empty <li>Sin avisos registrados.</li> @endforelse</ul>
 </x-filament::section>
 @if ($attempt->finished_at)

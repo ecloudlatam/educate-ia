@@ -23,6 +23,18 @@ const WARNING_DETAILS = {
         short: 'Cámara interrumpida',
         message: 'Se interrumpió la señal de la cámara. Mantén la cámara encendida en todo momento.',
     },
+    cell_phone: {
+        short: 'Teléfono detectado',
+        message: 'No se permite el uso de teléfonos durante la evaluación. Retíralo de inmediato del encuadre.',
+    },
+    book: {
+        short: 'Libro o apuntes detectados',
+        message: 'No se permiten libros ni apuntes durante la evaluación. Retira el material del área.',
+    },
+    laptop: {
+        short: 'Dispositivo adicional detectado',
+        message: 'Se detectó otra laptop o pantalla en cámara. Usa únicamente el dispositivo de la evaluación.',
+    },
 };
 
 export function mountExam() {
@@ -206,15 +218,19 @@ export function mountExam() {
             return;
         }
 
-        const isMultiple = detections.length > 1 || kind === 'multiple_people';
+        const personDetections = detections.filter(det => !det.prohibited);
+        const isMultiple = personDetections.length > 1 || kind === 'multiple_people';
         const isMovement = kind === 'movement';
-        const strokeColor = isMultiple ? '#f87171' : isMovement ? '#fbbf24' : '#71f2d5';
-        const fillColor = isMultiple ? 'rgba(248, 113, 113, 0.14)' : isMovement ? 'rgba(251, 191, 36, 0.12)' : 'rgba(113, 242, 213, 0.10)';
-        const pillBg = isMultiple ? 'rgba(153, 27, 27, 0.92)' : isMovement ? 'rgba(146, 64, 14, 0.92)' : 'rgba(8, 37, 43, 0.88)';
-        const pillFg = isMultiple ? '#fee2e2' : isMovement ? '#fef3c7' : '#a7f9e5';
+        let personIdx = 0;
 
-        detections.forEach((det, idx) => {
+        detections.forEach((det) => {
             if (!Array.isArray(det.box) || det.box.length !== 4) return;
+            const isProhibited = Boolean(det.prohibited);
+            const strokeColor = isProhibited ? '#ef4444' : isMultiple ? '#f87171' : isMovement ? '#fbbf24' : '#71f2d5';
+            const fillColor = isProhibited ? 'rgba(239, 68, 68, 0.18)' : isMultiple ? 'rgba(248, 113, 113, 0.14)' : isMovement ? 'rgba(251, 191, 36, 0.12)' : 'rgba(113, 242, 213, 0.10)';
+            const pillBg = isProhibited ? 'rgba(185, 28, 28, 0.94)' : isMultiple ? 'rgba(153, 27, 27, 0.92)' : isMovement ? 'rgba(146, 64, 14, 0.92)' : 'rgba(8, 37, 43, 0.88)';
+            const pillFg = isProhibited || isMultiple ? '#fee2e2' : isMovement ? '#fef3c7' : '#a7f9e5';
+
             const [x1, y1, x2, y2] = det.box;
             // Mirror X to match video's scaleX(-1)
             const mx1 = 1 - x2;
@@ -228,7 +244,7 @@ export function mountExam() {
             // Translucent fill + crisp bounding box
             ctx.fillStyle = fillColor;
             ctx.strokeStyle = strokeColor;
-            ctx.lineWidth = 2;
+            ctx.lineWidth = isProhibited ? 2.6 : 2;
             ctx.beginPath();
             ctx.roundRect(px, py, pw, ph, 10);
             ctx.fill();
@@ -250,7 +266,13 @@ export function mountExam() {
 
             // Label pill (reads left-to-right!)
             const baseName = det.label || 'Persona';
-            const tagName = detections.length > 1 ? `${baseName} ${idx + 1}` : baseName;
+            let tagName = baseName;
+            if (!isProhibited) {
+                personIdx += 1;
+                tagName = personDetections.length > 1 ? `${baseName} ${personIdx}` : baseName;
+            } else {
+                tagName = `⚠ ${baseName}`;
+            }
             const pct = typeof det.confidence === 'number' ? ` · ${Math.round(det.confidence * 100)}%` : '';
             const label = `${tagName}${pct}`;
 
@@ -302,7 +324,11 @@ export function mountExam() {
         }
         if (cameraStateOverlay) cameraStateOverlay.hidden = true;
 
-        if (kind === 'multiple_people' || (people !== null && people > 1)) {
+        if (['cell_phone', 'book', 'laptop'].includes(kind)) {
+            cameraCard.dataset.detection = 'danger';
+            if (detectionText) detectionText.textContent = WARNING_DETAILS[kind]?.short || 'Objeto prohibido';
+            if (peoplePill) peoplePill.textContent = 'Elemento no permitido';
+        } else if (kind === 'multiple_people' || (people !== null && people > 1)) {
             cameraCard.dataset.detection = 'danger';
             if (detectionText) detectionText.textContent = 'Otra persona detectada';
             if (peoplePill) peoplePill.textContent = `${people ?? 2} personas`;

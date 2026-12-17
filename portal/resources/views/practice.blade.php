@@ -523,7 +523,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                     <span>Advertencias y suspensión automática</span>
                 </div>
-                <p>Si el sistema detecta otra persona en cámara, si sales del encuadre, te alejas demasiado o se interrumpe la cámara, recibirás una advertencia registrada con tu cédula. Al acumular <strong>3 advertencias</strong>, el examen se suspende automáticamente y no podrás reingresar con este enlace.</p>
+                <p>Si el sistema detecta un teléfono, libros o apuntes, otra laptop, otra persona en cámara, si sales del encuadre, te alejas demasiado o se interrumpe la cámara, recibirás una advertencia registrada con tu cédula. Al acumular <strong>3 advertencias</strong>, el examen se suspende automáticamente y no podrás reingresar con este enlace.</p>
                 <div class="practice-strikes-preview" aria-hidden="true">
                     <span class="practice-strike-dot"></span>
                     <span>Aviso 1</span>

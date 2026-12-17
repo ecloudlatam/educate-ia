@@ -72,6 +72,14 @@ def detector():
     return YOLO(os.getenv("YOLO_WEIGHTS", "yolo11n.pt"))
 
 
+TRACKED_CLASSES = {
+    0: ("person", "Persona", 0.55, False),
+    67: ("cell_phone", "Teléfono", 0.40, True),
+    73: ("book", "Libro / apuntes", 0.52, True),
+    63: ("laptop", "Laptop adicional", 0.60, True),
+}
+
+
 @app.post("/presence", dependencies=[Depends(authenticate)])
 def presence(frame: bytes = File()):
     if len(frame) > 512_000:
@@ -84,16 +92,42 @@ def presence(frame: bytes = File()):
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422) from exc
     with inference_lock:
-        result = detector().predict(image, classes=[0], conf=0.55, imgsz=416, verbose=False)[0]
-    count = len(result.boxes)
-    center = result.boxes.xywhn[0, :2].tolist() if count == 1 else None
+        result = detector().predict(
+            image,
+            classes=list(TRACKED_CLASSES.keys()),
+            conf=0.38,
+            imgsz=416,
+            verbose=False,
+        )[0]
+    people_centers = []
     detections = []
+    prohibited = []
     for box in result.boxes:
-        x1, y1, x2, y2 = box.xyxyn[0].tolist()
         cls_id = int(box.cls[0])
+        meta = TRACKED_CLASSES.get(cls_id)
+        if not meta:
+            continue
+        kind, label, min_conf, is_prohibited = meta
+        conf = float(box.conf[0])
+        if conf < min_conf:
+            continue
+        x1, y1, x2, y2 = box.xyxyn[0].tolist()
+        if cls_id == 0:
+            people_centers.append(box.xywhn[0, :2].tolist())
+        if is_prohibited and kind not in prohibited:
+            prohibited.append(kind)
         detections.append({
-            "label": "Persona" if cls_id == 0 else str(result.names.get(cls_id, cls_id)),
-            "confidence": round(float(box.conf[0]), 2),
+            "kind": kind,
+            "label": label,
+            "confidence": round(conf, 2),
             "box": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
+            "prohibited": is_prohibited,
         })
-    return {"people": count, "center": center, "detections": detections}
+    count = len(people_centers)
+    center = people_centers[0] if count == 1 else None
+    return {
+        "people": count,
+        "center": center,
+        "prohibited": prohibited,
+        "detections": detections,
+    }
