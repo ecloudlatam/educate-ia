@@ -139,10 +139,46 @@ class PublicPracticeTest extends TestCase
         $this->getJson($base.'/state')->assertOk()->assertJsonPath('finished', false);
     }
 
+    public function test_one_call_confirmation_expiry_and_private_results(): void
+    {
+        $this->freezeTime();
+        $teacher = $this->member($this->institution());
+        $exam = $this->exam($teacher);
+        DB::table('exams')->where('id', $exam)->update(['questions' => '["Uno","Dos"]', 'expected' => "Clave privada\nSolución final", 'document' => 'Texto de referencia']);
+        $url = (new Practices($teacher))->publish($exam, 24);
+        config(['exam.ecuador_key' => 'test', 'exam.internal_token' => 'test']);
+        Http::preventStrayRequests();
+        Http::fake(['api.ecuadorapi.com/*' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Demo']]),
+            '*/session' => Http::response(['signed_url' => 'wss://test', 'knowledge_id' => 'doc', 'branch_id' => 'version']),
+            '*/transcript/*' => Http::response(['branch' => 'version', 'score' => 83, 'reason' => 'Revisión por criterio', 'text' => 'texto',
+                'entries' => [['at' => 6, 'text' => 'Primera'], ['at' => 25, 'text' => 'Segunda'], ['at' => 95, 'text' => 'Tardía']]])]);
+        $base = $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->headers->get('Location');
+        $this->postJson("$base/voice")->assertOk()->assertJsonMissingPath('branch_id')->assertDontSee('Clave privada');
+        Http::assertSent(fn ($r) => $r->url() === config('exam.agents_url').'/session' && $r['exam']['expected'][0] === 'Clave privada' && $r['exam']['document'] === 'Texto de referencia');
+        $turn = ['position' => 0, 'conversationId' => 'continuous'];
+        $this->postJson("$base/start", $turn)->assertOk();
+        $this->travel(14)->seconds();
+        $this->postJson("$base/confirm", ['position' => 0, 'conversationId' => 'other'])->assertConflict();
+        $this->postJson("$base/confirm", $turn)->assertJsonPath('position', 1);
+        $this->travel(4)->seconds();
+        $this->postJson("$base/start", ['position' => 1, 'conversationId' => 'continuous'])->assertJsonPath('deadline', now()->timestamp + 60);
+        $this->postJson("$base/confirm", $turn)->assertJsonPath('position', 1);
+        $this->travel(60)->seconds();
+        $this->getJson("$base/state")->assertJsonPath('finished', true);
+        $this->assertDatabaseCount('oral_calls', 1);
+        $this->artisan('educa:results')->assertSuccessful();
+        $this->assertDatabaseHas('answers', ['position' => 0, 'closed_by' => 'confirmed', 'transcript' => 'Primera']);
+        $this->assertDatabaseHas('answers', ['position' => 1, 'closed_by' => 'timeout', 'transcript' => 'Segunda']);
+        $this->assertDatabaseHas('attempts', ['suggested_grade' => 83, 'grade' => null]);
+        $this->actingAs($teacher)->get(route('attempts.review', DB::table('attempts')->sole()->id))->assertOk()->assertSee('Clave privada')->assertSee('83/100');
+        Http::assertSentCount(3);
+    }
+
     public function test_document_processing(): void
     {
         config(['exam.llama_key' => 'test']);
         Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
-        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?", app(Questionnaire::class)->result('job'));
+        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?", ($parsed = app(Questionnaire::class)->result('job'))['body']);
+        $this->assertSame("texto\ntexto",$parsed['expected']);
     }
 }

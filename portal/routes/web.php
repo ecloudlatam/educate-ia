@@ -34,6 +34,7 @@ Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {
     Route::post('/verify', [ExamController::class, 'verify'])->block(35, 35);
     Route::get('/state', [ExamController::class, 'state']);
     Route::post('/voice', [ExamController::class, 'voice'])->block(35, 35);
+    Route::post('/confirm', [ExamController::class, 'confirm'])->block(35, 35);
     Route::post('/start', [ExamController::class, 'start'])->block(35, 35);
     Route::post('/camera-off', [ExamController::class, 'cameraOff'])->middleware('throttle:5,1,camera')->block(35, 35);
     Route::post('/presence', [ExamController::class, 'presence'])->block(35, 35);

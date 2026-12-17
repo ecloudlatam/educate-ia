@@ -9,9 +9,14 @@
 <x-filament::section>
     <x-slot name="heading">Respuestas</x-slot>
     @php($questions = json_decode($attempt->questions, true))
+    @php($expected = preg_split('/\R/u',trim($attempt->expected??'')))
     @foreach ($answers as $answer)
         <h3>{{ $questions[$answer->position] }}</h3>
-        <pre>{{ $answer->transcript ?? 'Transcripción pendiente.' }}</pre>
+        @if(filled($expected[$answer->position]??null) && $expected[$answer->position]!=='-')
+            <p><strong>Respuesta esperada</strong> · {{ $expected[$answer->position] }}</p>
+        @endif
+        <p><strong>Respuesta oral</strong> · {{ match($answer->closed_by){'confirmed'=>'Confirmada','timeout'=>'Tiempo agotado',default=>'Turno registrado'} }}</p>
+        <pre>{{ $answer->transcript === '' ? 'Sin respuesta transcrita.' : ($answer->transcript ?? 'Transcripción pendiente.') }}</pre>
     @endforeach
     @if ($attempt->finished_at)
         <form method="post" action="{{ route('attempts.transcript', $attempt->id) }}">@csrf <x-filament::button type="submit">Actualizar transcripciones</x-filament::button></form>
@@ -25,6 +30,11 @@
 </x-filament::section>
 @if ($attempt->finished_at)
 <x-filament::section>
+    @if($attempt->suggested_grade!==null)
+        <h2>Nota sugerida · {{ $attempt->suggested_grade }}/100</h2>
+        <pre>{{ $attempt->suggestion }}</pre>
+        <p>Revisa las evidencias y confirma tu calificación. La sugerencia no se publica automáticamente.</p>
+    @endif
     <form method="post" action="{{ route('attempts.grade', $attempt->id) }}">
         @csrf
         <label>Nota sobre 100 <x-filament::input.wrapper><x-filament::input type="number" min="0" max="100" name="grade" :value="$attempt->grade" required /></x-filament::input.wrapper></label>

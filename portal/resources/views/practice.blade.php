@@ -14,7 +14,7 @@
         <label>Cédula ecuatoriana
             <x-filament::input.wrapper><x-filament::input name="cedula" inputmode="numeric" autocomplete="off" pattern="[0-9]{10}" maxlength="10" required /></x-filament::input.wrapper>
         </label>
-        <label><input type="checkbox" style="width:auto" required name="consent" value="1"> Autorizo consultar mi nombre en EcuadorAPI y asociarlo a este intento. La llamada se procesa con ElevenLabs y se analizan imágenes de la cámara para detectar cambios de encuadre.</label>
+        <label><input type="checkbox" style="width:auto" required name="consent" value="1"> Autorizo consultar mi nombre en EcuadorAPI y asociarlo a este intento. ElevenLabs procesa y transcribe la llamada para sugerir una nota que revisará el docente. La cámara se analiza para avisar de cambios de encuadre.</label>
         <x-filament::button type="submit">Ingresar a la evaluación</x-filament::button>
     </form>
 </x-filament::section>

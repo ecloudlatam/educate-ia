@@ -108,12 +108,24 @@ class Workspace extends Page
         foreach (['scenario' => 'Escenario', 'questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
             $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->helperText('Opcional. Copia el contenido guardado al campo siguiente. Puedes adaptarlo sin cambiar el original.')->searchable()
                 ->options(fn () => $this->library()->materials($key)->whereNull('parse_job')->where('body', '!=', '')->pluck('title', 'id'))
-                ->dehydrated(false)->live()->afterStateUpdated(fn (Set $set, $state) => $set($key, $state ? $this->library()->materials($key)->where('id', $state)->value('body') : ''));
+                ->dehydrated(false)->live()->afterStateUpdated(function (Set $set, $state) use ($key) {
+                    $source = $state ? $this->library()->materials($key)->whereNull('parse_job')->where('id', $state)->firstOrFail() : null;
+                    $set($key, $source?->body ?? '');
+                    if ($key === 'questions') {
+                        $set('expected', $source?->expected);
+                        $set('document', $source?->document);
+                    }
+                });
             $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
+            if ($key === 'questions') {
+                $fields[] = Textarea::make('expected')->label('Respuestas esperadas para la revisión')->rows(5)->maxLength(30000)->helperText('Una solución por línea en el mismo orden que las preguntas. Usa un guion si no se especifica. Si cambias el orden, ajusta también las soluciones.');
+                $fields[] = Textarea::make('document')->label('Conocimiento del agente')->rows(5)->helperText('El texto se enviará a ElevenLabs al preparar la llamada. Retira información privada y soluciones. Si se deja vacío se usará el temario.');
+            }
         }
 
         return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->action(function (array $data) {
             $this->library();
+            Questionnaire::checkExpected($data['questions'], $data['expected'] ?? null);
             $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
             DB::table('exams')->insert([...$data, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
         })];

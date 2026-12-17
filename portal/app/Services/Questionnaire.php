@@ -20,7 +20,7 @@ class Questionnaire
     public function upload(TemporaryUploadedFile $file): array
     {
         if ($file->getMimeType() === 'text/plain') {
-            return ['body' => $this->extract($file->get()), 'parse_job' => null];
+            return [...$this->parse($file->get()), 'parse_job' => null];
         }
         $id = $this->client()->attach('file', $file->get(), $file->getClientOriginalName())->post('v1/beta/files', ['purpose' => 'parse'])->throw()->json('id');
         if (! $id) {
@@ -34,7 +34,7 @@ class Questionnaire
         return ['body' => '', 'parse_job' => $job];
     }
 
-    public function result(string $job): ?string
+    public function result(string $job): ?array
     {
         $res = $this->client()->get('v2/parse/'.rawurlencode($job), ['expand' => 'markdown'])->throw();
         $status = $res->json('job.status');
@@ -49,34 +49,74 @@ class Questionnaire
             throw new \RuntimeException;
         }
 
-        return $this->extract($pages->pluck('markdown')->implode("\n"));
+        return $this->parse($pages->pluck('markdown')->implode("\n"));
     }
 
-    public function extract(string $text): string
+    public function parse(string $text): array
     {
         $questions = [];
-        foreach (preg_split('/\R/u', $text) ?: [] as $line) {
+        $answers = [];
+        $knowledge = [];
+        $lines = preg_split('/\R/u', $text);
+        if ($lines === false) {
+            throw new \RuntimeException('Documento inválido');
+        }
+        foreach ($lines as $line) {
             $line = trim($line, " *#\t");
+            if ($line === '') {
+                continue;
+            }
+            $answer = '';
             if (str_starts_with($line, '|')) {
                 $cells = array_map('trim', explode('|', trim($line, '|')));
-                $line = $cells[is_numeric(rtrim($cells[0], '.')) ? 1 : 0] ?? '';
-                if (preg_match('/^(preguntas?|question|[-: ]+)$/iu', $line)) {
+                $index = is_numeric(rtrim($cells[0], '.')) ? 1 : 0;
+                $line = trim($cells[$index] ?? '', '* ');
+                if (preg_match('/^(?:preguntas?|question|nro|n[º°]|#|[-: ]+)$/iu', $line)) {
                     continue;
                 }
-            } elseif (! preg_match('/^(?:\d+[.)]\s*|(?:pregunta|question|p)\s*\d*\s*[:.\-]\s*|[-*]\s+)(.+)$/iu', $line, $m)) {
-                if (! str_ends_with($line, '?')) {
-                    continue;
+                $answer = $cells[$index + 1] ?? '';
+            } elseif (preg_match('/^(?:respuesta(?: esperada| oficial)?|solución|answer|r)\s*\d*\**\s*[:.\-]\s*\**\s*(.*)$/iu', $line, $m)) {
+                if ($answers) {
+                    $answers[count($answers) - 1] = trim($m[1]);
                 }
+
+                continue;
             } else {
-                $line = $m[1];
+                $numbered = preg_match('/^(?:\d+[.)]\s*|(?:pregunta|question|p)\s*\d*\**\s*[:.\-]\s*|[-*]\s+)(.+)$/iu', $line, $m);
+                if ($numbered) {
+                    $line = $m[1];
+                }
+                $pair = preg_split('/\s+(?:respuesta(?: esperada)?|answer|solución)\s*:\s*/iu', $line, 2);
+                $line = $pair[0];
+                $answer = $pair[1] ?? '';
+                if (! $numbered && ! str_ends_with($line, '?')) {
+                    $knowledge[] = $line;
+
+                    continue;
+                }
             }
             $line = trim($line, " *\t");
-            if ($line !== '') {
-                $questions[] = $line;
+            if ($line === '') {
+                continue;
             }
+            $questions[] = $line;
+            $knowledge[] = $line;
+            $answers[] = $answer !== '' ? $answer : '-';
         }
 
-        return implode("\n", $questions);
+        return ['body' => implode("\n", $questions), 'expected' => implode("\n", $answers), 'document' => implode("\n", $knowledge)];
+    }
+
+    public static function checkExpected(string $body, ?string $expected): void
+    {
+        if (blank($expected)) {
+            return;
+        }
+        $questions = preg_split('/\R/u', trim($body));
+        $answers = preg_split('/\R/u', trim($expected));
+        if (count($answers) !== count(array_filter($questions, fn ($q) => trim($q) !== '')) || in_array('', array_map('trim', $answers), true)) {
+            throw ValidationException::withMessages(['mountedActionsData.0.expected' => 'Usa una línea por pregunta. Escribe un guion si falta una respuesta.']);
+        }
     }
 
     public static function validate(string $text, string $key = 'questions'): array

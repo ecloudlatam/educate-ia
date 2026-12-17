@@ -19,4 +19,4 @@ COPY ${SERVICE_ROOT}/Caddyfile /etc/frankenphp/Caddyfile
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["sh", "-ec", "php artisan migrate --force && exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"]
+CMD ["sh", "-ec", "php artisan migrate --force; php artisan schedule:work & exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"]

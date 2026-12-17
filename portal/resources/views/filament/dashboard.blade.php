@@ -14,7 +14,11 @@
         <div class="space-y-3 py-3">
             <p>{{ $exam->syllabus }}</p><p>{{ $exam->scenario }}</p>
             @foreach(json_decode($exam->questions) as $question)<p>{{ $loop->iteration }}. {{ $question }}</p>@endforeach
-            <p style="white-space:pre-wrap">{{ $exam->rubric }}</p>
+            @if(filled($exam->expected))
+                <strong>Respuestas esperadas</strong>
+                <p style="white-space:pre-wrap">{{ $exam->expected }}</p>
+            @endif
+            <strong>Rúbrica</strong><p style="white-space:pre-wrap">{{ $exam->rubric }}</p>
         </div>
     </details>
 </x-filament::section>

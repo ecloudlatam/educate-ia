@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\OralSession;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\JsonResponse;
@@ -88,7 +89,7 @@ class ExamController extends Controller
             $questions = json_decode(DB::table('exams')->find($attempt->exam_id)->questions, true);
             $answers = DB::table('answers')->where('attempt_id', $attempt->id);
             (clone $answers)->whereNull('closed_at')->where('deadline', '<=', now()->timestamp)
-                ->update(['closed_at' => DB::raw('deadline')]);
+                ->update(['closed_at' => DB::raw('deadline'), 'closed_by' => 'timeout']);
             $position = (clone $answers)->whereNotNull('closed_at')->count();
 
             if ($position >= count($questions)) {
@@ -123,12 +124,12 @@ class ExamController extends Controller
         $state = $this->current($attempt);
         abort_if($state['finished'] || $state['deadline'], 409);
 
-        $voice = $this->service('agents')->post('/session')->throw()->json();
-        $binding = Str::random(48);
-        $request->session()->put('conversation.'.$attempt->id.'.'.$state['position'], $binding);
+        $voice = app(OralSession::class)->open($attempt->exam_id);
+        if (isset($voice['binding'])) {
+            $request->session()->put('conversation.'.$attempt->id, ['binding' => $voice['binding'], 'issued' => now()->timestamp]);
+        }
 
-        return response()->json([...$voice, 'binding' => $binding])
-            ->header('Cache-Control', 'no-store');
+        return response()->json($voice)->header('Cache-Control', 'no-store');
     }
 
     public function start(Request $request, string $token): JsonResponse
@@ -137,26 +138,53 @@ class ExamController extends Controller
         $data = $request->validate([
             'position' => 'required|integer|min:0',
             'conversationId' => 'required|string|max:100|regex:/^[a-zA-Z0-9_-]+$/',
+            'elapsed' => 'nullable|integer|min:0|max:3600',
         ]);
-
-        $binding = $request->session()->get('conversation.'.$attempt->id.'.'.$data['position']);
-        abort_unless($binding, 409);
-
-        DB::transaction(function () use ($attempt, $data, $binding) {
+        $session = $request->session()->get('conversation.'.$attempt->id);
+        abort_unless($session, 409);
+        $state = DB::transaction(function () use ($attempt, $data, $session) {
             $state = $this->current($attempt);
             abort_if($state['finished'] || $data['position'] !== $state['position'], 409);
-            if (! $state['deadline']) {
-                DB::table('answers')->insert([
-                    'attempt_id' => $attempt->id,
-                    'position' => $state['position'],
-                    'conversation_id' => $data['conversationId'],
-                    'conversation_binding' => $binding,
-                    'deadline' => now()->timestamp + 60,
-                ]);
+            $calls = DB::table('oral_calls');
+            $call = $calls->where('binding', $session['binding'])->first();
+            if (! $call) {
+                abort_if($state['deadline'] || DB::table('oral_calls')->where('conversation_id', $data['conversationId'])->exists(), 409);
+                $calls->insert(['attempt_id' => $attempt->id, 'binding' => $session['binding'], 'conversation_id' => $data['conversationId'],
+                    'started_at' => max($session['issued'], now()->timestamp - ($data['elapsed'] ?? 0))]);
+            } else {
+                abort_unless((int) $call->attempt_id === $attempt->id && $call->conversation_id === $data['conversationId'], 409);
             }
+            if (! $state['deadline']) {
+                DB::table('answers')->insert(['attempt_id' => $attempt->id, 'position' => $state['position'],
+                    'conversation_id' => $data['conversationId'], 'conversation_binding' => $session['binding'],
+                    'started_at' => now()->timestamp, 'deadline' => now()->timestamp + 60]);
+            }
+
+            return $this->current($attempt);
         }, 3);
 
-        return response()->json($this->current($attempt));
+        return response()->json($state);
+    }
+
+    public function confirm(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        $data = $request->validate(['position' => 'required|integer|min:0', 'conversationId' => 'required|string|max:100']);
+
+        return response()->json(DB::transaction(function () use ($attempt, $data) {
+            $state = $this->current($attempt);
+            // A delayed or repeated confirmation must never close a later question.
+            if ($state['finished'] || $state['position'] > $data['position']) {
+                return $state;
+            }
+            abort_unless($state['position'] === $data['position'] && $state['deadline'], 409);
+            $updated = DB::table('answers')->where('attempt_id', $attempt->id)->where('position', $data['position'])
+                ->where('conversation_id', $data['conversationId'])->whereNull('closed_at')->where('deadline', '>', now()->timestamp)
+                ->update(['closed_at' => now()->timestamp, 'closed_by' => 'confirmed']);
+            abort_unless($updated, 409);
+
+            return $this->current($attempt);
+        }, 3));
     }
 
     public function cameraOff(Request $request, string $token): JsonResponse

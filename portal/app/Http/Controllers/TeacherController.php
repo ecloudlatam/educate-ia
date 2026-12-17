@@ -3,12 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Filament\Pages\Workspace;
+use App\Services\OralResults;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Resend\Client;
@@ -141,7 +141,7 @@ class TeacherController extends Controller
             ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
             ->where('exams.institution_id', $this->tenant($request))->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id))
             ->where('attempts.id', $attempt)
-            ->first(['attempts.*', 'exams.rubric', 'exams.questions', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]);
+            ->first(['attempts.*', 'exams.rubric', 'exams.expected', 'exams.questions', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]);
         abort_unless($record, 404);
 
         return $record;
@@ -159,17 +159,9 @@ class TeacherController extends Controller
     public function transcript(Request $request, int $attempt): RedirectResponse
     {
         abort_unless($this->ownedAttempt($request, $attempt)->finished_at, 409);
-        abort_unless(config('exam.internal_token'), 503);
-        $answers = DB::table('answers')->where('attempt_id', $attempt)->whereNull('transcript')->get();
-        foreach ($answers as $answer) {
-            $text = Http::baseUrl(config('exam.agents_url'))->withToken(config('exam.internal_token'))
-                ->timeout(20)->get('/transcript/'.rawurlencode($answer->conversation_id), ['binding' => $answer->conversation_binding])->throw()->json('text');
-            if (is_string($text)) {
-                DB::table('answers')->where('id', $answer->id)->update(['transcript' => $text]);
-            }
-        }
+        $done = app(OralResults::class)->sync($attempt);
 
-        return back();
+        return back()->with('notice', $done ? 'Transcripciones actualizadas.' : 'Aún no hay resultados disponibles. Vuelve a intentarlo en unos minutos.');
     }
 
     public function grade(Request $request, int $attempt): RedirectResponse

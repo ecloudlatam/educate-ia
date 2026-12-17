@@ -9,7 +9,7 @@
         <div id="intro">
             <h2>Escenario</h2>
             <pre>{{ $exam->scenario }}</pre>
-            <p>Activa la cámara y el micrófono. Cada pregunta tiene 60 segundos para responder.</p>
+            <p>Activa la cámara y el micrófono. Tienes 60 segundos por pregunta. Cuando el agente te pida confirmar, di «sí» para avanzar o «no» para completar tu respuesta con el tiempo restante.</p>
             <p>@if($publicPractice)Cédula consultada.@else Al ingresar se verifica tu identidad. @endif Durante el examen se analizan imágenes de la cámara para avisarte si sales del encuadre o aparece otra persona.</p>
         </div>
         <div id="session" hidden>

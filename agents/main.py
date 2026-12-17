@@ -138,7 +138,11 @@ async def prepare_branch(exam: Exam) -> dict:
     if not doc:
         doc = (await eleven("convai/knowledge-base/text", payload={"text": source, "name": name}))["id"]
     if rag:
-        index = await eleven(f"convai/knowledge-base/{doc}/rag-index", payload={"model": MODEL})
+        path = f"convai/knowledge-base/{doc}/rag-index"
+        indexes = (await eleven(path))["indexes"] if exam.knowledge_id else []
+        index = next((entry for entry in indexes if entry["model"] == MODEL), None)
+        if not index:
+            index = await eleven(path, payload={"model": MODEL})
         if index["status"] != "succeeded":
             return {"knowledge_id": doc, "pending": index["status"] in ["new","created","processing"], "error": index["status"]}
     guide = json.dumps({"preguntas": exam.questions, "respuestas_esperadas": exam.expected,

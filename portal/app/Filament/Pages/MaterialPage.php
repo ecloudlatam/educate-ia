@@ -32,7 +32,7 @@ abstract class MaterialPage extends AcademicPage
         return [Action::make('create')->label(static::LABEL)->modalSubmitActionLabel('Guardar')->form([TeachingExamples::selector(static::KIND), ...$this->fields()])->action(fn (array $data) => $this->saveMaterial($this->prepare($data))),
             Action::make('upload')->label('Extraer de documento')->visible(static::KIND === 'questions')->form([
                 TextInput::make('title')->label('Nombre del cuestionario')->helperText('Usa un nombre que puedas reconocer cuando elijas las preguntas de una evaluación.')->required()->maxLength(150),
-                FileUpload::make('file')->label('TXT, PDF o DOCX')->helperText('Los PDF y DOCX se procesan en LlamaCloud. Solo conservamos las preguntas extraídas en el portal.')->acceptedFileTypes(['text/plain', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])->required()->maxSize(10240)->storeFiles(false),
+                FileUpload::make('file')->label('TXT, PDF o DOCX')->helperText('Los PDF y DOCX se procesan en LlamaCloud. El texto se conserva como fuente para el agente. Revisa las preguntas y soluciones antes de publicar.')->acceptedFileTypes(['text/plain', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])->required()->maxSize(10240)->storeFiles(false),
             ])->action(function (array $data) {
                 abort_unless(static::KIND === 'questions', 403);
                 $this->library();
@@ -56,6 +56,10 @@ abstract class MaterialPage extends AcademicPage
         };
         $fields = [TextInput::make('title')->label('Nombre '.$noun)->helperText('Este nombre aparece en la biblioteca al preparar una evaluación. Incluye la materia y el tema.')->placeholder('Matemáticas · Descuentos')->required()->maxLength(150),
             Textarea::make('body')->label(static::FIELD)->helperText($help)->placeholder($hint)->required()->rows(5)->maxLength(static::KIND === 'scenario' ? 3400 : 16000)];
+        if (static::KIND === 'questions') {
+            $fields[] = Textarea::make('expected')->label('Respuestas esperadas')->helperText('Una por línea, en el mismo orden. Usa un guion si falta la solución. La guía solo se utiliza al calificar.')->rows(6)->maxLength(30000);
+            $fields[] = Textarea::make('document')->label('Documento de referencia')->helperText('Texto para la base de conocimiento de ElevenLabs. Revisa y retira datos personales o soluciones que no deba consultar el agente.')->rows(7);
+        }
         if (static::KIND === 'scenario') {
             $fields[] = Textarea::make('goal')->label('Objetivo de la práctica')->helperText('Indica qué debe demostrar la persona al terminar. El objetivo se muestra junto al contexto.')->placeholder('Calcular el precio final y explicar cada paso.')->rows(2)->maxLength(500);
         }
@@ -76,12 +80,18 @@ abstract class MaterialPage extends AcademicPage
         if (! empty($data['criteria']) && collect($data['criteria'])->sum('points') != 100) {
             throw ValidationException::withMessages(['mountedActionsData.0.criteria' => 'Ajusta los puntos para que sumen 100.']);
         }
+        $extra = [];
+        if (static::KIND === 'questions') {
+            Questionnaire::checkExpected($data['body'], $data['expected'] ?? null);
+            $extra = ['document' => $data['document'] ?? null, 'expected' => $data['expected'] ?? null];
+            unset($data['document'],$data['expected']);
+        }
         $body = TeachingExamples::content($data);
         if (mb_strlen($body) > 16000) {
             throw ValidationException::withMessages(['mountedActionsData.0.body' => 'Reduce el contenido total a 16 000 caracteres.']);
         }
 
-        return ['title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
+        return [...$extra, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
     }
 
     private function saveMaterial(array $data): void
@@ -96,7 +106,7 @@ abstract class MaterialPage extends AcademicPage
             ->fillForm(function (array $arguments) {
                 $row = $this->records()->where('id', $arguments['id'])->firstOrFail();
 
-                return $row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body];
+                return ['document' => $row->document, 'expected' => $row->expected, ...($row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body])];
             })
             ->action(fn (array $arguments, array $data) => $this->records()->where('id', $arguments['id'])->update([...$this->prepare($data), 'parse_job' => null, 'updated_at' => now()]));
     }
@@ -116,6 +126,6 @@ abstract class MaterialPage extends AcademicPage
         if ($result === null) {
             return;
         }
-        $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update(['body' => $result, 'parse_job' => null, 'updated_at' => now()]);
+        $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update([...$result, 'parse_job' => null, 'updated_at' => now()]);
     }
 }

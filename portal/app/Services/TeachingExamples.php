@@ -61,9 +61,15 @@ class TeachingExamples
         foreach ($item['criteria'] ?? [] as $i => $criterion) {
             $criteria[] = ['description' => $criterion, 'points' => $item['points'][$i]];
         }
+        $reference = ['expected' => match ($id) {
+            'water' => "El agua se evaporó con el calor del sol.\nEl vapor se enfría y se condensa en gotas.\nEl agua vuelve en forma de precipitación.",
+            'math' => "Ahorra 10 dólares.\nPaga 30 dólares.\nPaga 27 dólares.",
+            'service' => "Escuchar y reconocer la molestia.\nPedir el número del pedido.\nAcordar plazo y canal para informar avances.",
+            default => '',
+        }, 'document' => $item['syllabus'] ?? ''];
         if ($kind === 'exam') {
             return [
-                'title' => $title, 'syllabus' => $item['syllabus'] ?? '',
+                ...$reference, 'title' => $title, 'syllabus' => $item['syllabus'] ?? '',
                 'scenario_template' => null, 'questions_template' => null, 'rubric_template' => null,
                 'scenario' => self::content(self::fields('scenario', $id)),
                 'questions' => $item['questions'] ?? '',
@@ -71,6 +77,9 @@ class TeachingExamples
             ];
         }
         $data = ['title' => $title, 'body' => $item[$kind] ?? ''];
+        if ($kind === 'questions') {
+            $data += $reference;
+        }
         if ($kind === 'scenario') {
             $data['goal'] = $item['goal'] ?? '';
         }

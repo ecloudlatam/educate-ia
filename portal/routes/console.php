@@ -1,11 +1,13 @@
 <?php
 
 use App\Models\User;
+use App\Services\OralResults;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schedule;
 use Illuminate\Support\Str;
 use Resend\Client;
 use Resend\Exceptions\ErrorException;
@@ -73,13 +75,15 @@ Artisan::command('educa:agent:publish', function () {
     if ($response->json('created') === true) {
         $this->info('Agente creado en ElevenLabs.');
         $this->line('Guarda este valor en las variables del servicio agents para activarlo:');
+    } elseif ($response->json('updated')) {
+        $this->info('Agente actualizado en ElevenLabs.');
     } else {
         $this->info('El servicio agents ya tiene un agente configurado.');
     }
     $this->line('ELEVENLABS_AGENT_ID='.$agentId);
 
     return 0;
-})->purpose('Crear el agente privado para la evaluación oral en ElevenLabs');
+})->purpose('Crear o actualizar el agente privado para la evaluación oral en ElevenLabs');
 
 Artisan::command('educa:mail:test {recipient=delivered@resend.dev}', function () {
     $recipient = trim($this->argument('recipient'));
@@ -117,3 +121,19 @@ Artisan::command('educa:mail:test {recipient=delivered@resend.dev}', function ()
 
     return 0;
 })->purpose('Probar el correo de Educa IA y mostrar la respuesta de Resend');
+
+Artisan::command('educa:results', function () {
+    $pending = DB::table('attempts')->whereNotNull('finished_at')
+        ->where('finished_at', '>=', now()->subDay()->timestamp)
+        ->whereExists(fn ($q) => $q->selectRaw('1')->from('answers')->whereColumn('answers.attempt_id', 'attempts.id')->whereNull('transcript'))
+        ->orderByDesc('finished_at')->pluck('id');
+    foreach ($pending as $id) {
+        try {
+            app(OralResults::class)->sync($id);
+        } catch (Throwable $error) {
+            logger()->warning('Error al importar evaluación oral', ['attempt' => $id, 'type' => $error::class]);
+        }
+    }
+})->purpose('Importar transcripciones y sugerencias de las llamadas finalizadas');
+
+Schedule::command('educa:results')->everyMinute()->withoutOverlapping(10);

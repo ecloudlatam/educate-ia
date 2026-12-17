@@ -1,3 +1,4 @@
+import { oralCall, prepareVoice } from './oral-call.js';
 import { voiceStage } from './voice-stage.js';
 import { Conversation } from '@elevenlabs/client';
 import { FaceLivenessDetectorCore } from '@aws-amplify/ui-react-liveness';
@@ -16,12 +17,12 @@ export function mountExam() {
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
     let verified = exam.dataset.verified === 'yes';
     let stream;
-    let conversation;
+    let call;
     let presenceTimer;
     let countdown;
     let state;
     let completed = false;
-    const stage = voiceStage(exam, () => conversation);
+    const stage = voiceStage(exam, () => call?.session());
 
     async function api(path, data) {
         const response = await fetch(exam.dataset.base + '/' + path, {
@@ -48,6 +49,7 @@ export function mountExam() {
     function stopCamera() {
         completed = true;
         clearTimeout(presenceTimer);
+        clearInterval(countdown);
         stream?.getTracks().forEach((track) => track.stop());
         video.srcObject = null;
         video.classList.remove('live');
@@ -61,7 +63,7 @@ export function mountExam() {
         verify.hidden = false;
         verify.textContent = 'Reactivar cámara';
         next.disabled = true;
-        conversation?.setMicMuted(true);
+        call?.mute(true);
         void api('camera-off', {}).catch(showError);
     }
 
@@ -132,14 +134,11 @@ export function mountExam() {
         if (!presenceTimer) presenceTimer = setTimeout(checkPresence, 1000);
         verify.hidden = true;
         status.textContent = '';
-        if (current.deadline) {
-            if (conversation) {
-                conversation.setMicMuted(false);
-                question.textContent = current.question;
-                status.textContent = 'Responde en voz alta.';
-            } else status.textContent = 'La pregunta está en curso. Espera al siguiente turno.';
-            runClock(current);
-        }
+        if (current.deadline && call?.session()) {
+            call.mute(false);
+            stage.set('answering',current.position+1);
+            status.textContent = 'Responde en voz alta.';
+        } else if (current.deadline) waitForDeadline(current);
     }
 
     verify.onclick = async () => {
@@ -184,96 +183,68 @@ export function mountExam() {
         }
     };
 
-    function runClock(current) {
+    // Reloading or losing the transport cannot restart an active minute.
+    function waitForDeadline(current) {
         clearInterval(countdown);
-        stage.set(conversation ? 'answering' : 'waiting', current.position + 1);
-        const end = performance.now() + Math.max(0, current.deadline - current.serverTime) * 1000;
-        const tick = async () => {
-            const remaining = Math.max(0, Math.ceil((end - performance.now()) / 1000));
-            stage.time(remaining);
-            if (remaining > 0) return;
+        stage.set('waiting', current.position + 1);
+        status.textContent = 'Turno en curso. Podrás reconectar en la siguiente pregunta.';
+        const end = performance.now() + (current.deadline - current.serverTime) * 1000;
+        countdown = setInterval(async () => {
+            stage.time((end - performance.now()) / 1000);
+            if (performance.now() < end) return;
             clearInterval(countdown);
-            stage.set('changing');
-            const active = conversation;
-            conversation = undefined;
-            active?.setMicMuted(true);
             try {
-                if (active) await active.endSession();
-                renderState(await api('state'));
-                status.textContent = '';
-                if (state.deadline && !state.finished) runClock(state);
-                else if (!state.finished) next.click();
-            } catch (error) {
-                showError(error);
-                verify.hidden = false;
-                verify.textContent = 'Recargar estado';
-            }
-        };
-        countdown = setInterval(tick, 200);
-        void tick();
+                const updated = await api('state');
+                renderState(updated);
+                if (updated.deadline) waitForDeadline(updated);
+                else status.textContent = '';
+            } catch (error) { showError(error); }
+        }, 200);
+    }
+
+    const message = text => { status.textContent = text; };
+    async function interrupted(error) {
+        stage.set('error');
+        showError(error);
+        next.hidden = true;
+        try {
+            const updated = await api('state');
+            if (updated.finished) return renderState(updated);
+            state = updated;
+            if (state.deadline) return waitForDeadline(state);
+            next.textContent = 'Reconectar';
+            next.disabled = next.hidden = false;
+        } catch { message('Recarga la página para recuperar el estado.'); }
     }
 
     next.onclick = async () => {
-        if (!stream?.active) return;
+        if (!stream?.active || completed || next.disabled) return;
         next.disabled = true;
         stage.set('connecting', state.position + 1);
-        status.textContent = 'Conectando con el agente…';
-        let spoke = false;
-        let ended = false;
-        let started = false;
-        let resolvePlayback;
-        const playback = new Promise((resolve) => { resolvePlayback = resolve; });
-        const position = state.position;
+        message('Conectando con el agente…');
         try {
-            const { signed_url: signedUrl, binding } = await api('voice', {});
-            conversation = await Conversation.startSession({
-                signedUrl,
-                connectionType: 'websocket',
-                dynamicVariables: { oral_binding: binding },
-                overrides: { agent: { firstMessage: state.question } },
-                onModeChange: ({ mode }) => {
-                    if (mode === 'speaking' && !spoke) {
-                        spoke = true;
-                        stage.set('speaking');
-                        question.textContent = state.question;
-                        status.textContent = 'El minuto empieza al terminar la lectura.';
-                    }
-                    if (spoke && mode === 'listening') resolvePlayback(true);
-                },
-                onDisconnect: () => {
-                    ended = true;
-                    resolvePlayback(false);
-                    if (started && conversation && state.position === position) {
-                        stage.set('waiting');
-                        status.textContent = 'La llamada se desconectó. El turno conserva su plazo.';
-                    }
-                },
-            });
-            conversation.setMicMuted(true);
-            const timeout = setTimeout(() => resolvePlayback(false), 45000);
-            const played = await playback;
-            clearTimeout(timeout);
-            if (!played || ended) throw new Error('No se pudo reproducir la pregunta.');
+            const credentials = await prepareVoice(() => api('voice', {}), message, () => completed);
             if (!stream?.active) throw new Error('Reactiva la cámara.');
-            const current = await api('start', { position, conversationId: conversation.getId() });
-            if (!current.deadline || current.position !== position) throw new Error('El turno ya cambió.');
-            started = true;
-            status.textContent = 'Responde en voz alta.';
             next.hidden = true;
-            question.textContent = state.question;
-            conversation.setMicMuted(!stream?.active);
-            runClock(current);
-        } catch (error) {
-            if (conversation) await conversation.endSession().catch(() => {});
-            conversation = undefined;
-            stage.set('error');
-            showError(error);
-            next.disabled = false;
-        }
+            call = oralCall({
+                connect: options => Conversation.startSession(options), stage, message, canSpeak: () => Boolean(stream?.active),
+                describe: turn => { state = turn; question.textContent = turn.question; },
+                start: (turn, conversationId, elapsed) => api('start', {position: turn.position, conversationId, elapsed}),
+                advance: (turn, reason, conversationId) => reason === 'confirmed'
+                    ? api('confirm', {position: turn.position, conversationId}) : api('state'),
+                finish: final => {
+                    renderState(final);
+                    message('Tus respuestas se enviaron para revisión.');
+
+                },
+                fail: interrupted,
+            });
+            await call.open(state, credentials);
+        } catch (error) { await interrupted(error); }
     };
 
     window.addEventListener('pagehide', () => {
         stopCamera();
-        conversation?.endSession();
+        void call?.close();
     });
 }
