@@ -19,6 +19,7 @@
 
 <x-filament::section>
     <x-slot name="heading">Instituciones registradas</x-slot>
+    <p class="mb-3 text-sm text-gray-600 dark:text-gray-400">Cada enlace dura 24 horas. Puedes reenviar una invitación un minuto después del último envío.</p>
     <ul class="divide-y divide-gray-200 dark:divide-gray-700">
     @forelse ($institutions as $institution)
         <li class="flex flex-wrap items-center justify-between gap-3 py-3">

@@ -62,12 +62,21 @@ class AdministrationController extends Controller
             return back()->withErrors(['mail' => 'La cuenta está pendiente de activación. Configura Resend para enviar la invitación.']);
         }
 
-        $token = DB::transaction(function () use ($representative): string {
+        $token = DB::transaction(function () use ($representative): ?string {
             $locked = User::query()->lockForUpdate()->findOrFail($representative->id);
             abort_unless($locked->pending_activation, 409);
 
-            return PasswordBroker::createToken($locked);
+            $broker = PasswordBroker::broker();
+            if ($broker->getRepository()->recentlyCreatedToken($locked)) {
+                return null;
+            }
+
+            return $broker->createToken($locked);
         });
+
+        if ($token === null) {
+            return back()->withErrors(['mail' => 'Espera un minuto desde el último envío de esta invitación.']);
+        }
 
         $url = route('filament.representative.invitation', [$representative, $token]);
         try {

@@ -130,6 +130,9 @@ class ExamFlowTest extends TestCase
         $this->assertSame('representative', $representative->role);
         $this->assertTrue($representative->pending_activation);
         $this->assertFalse($representative->mayUseWorkspace('representative'));
+        $this->post(route('representatives.resend', $representative))->assertRedirect()->assertSessionHasErrors('mail');
+        $this->assertCount(1, $links);
+        $this->travel(61)->seconds();
         $this->post(route('representatives.resend', $representative))->assertRedirect()->assertSessionHas('notice', 'Invitación reenviada.');
         $this->assertCount(2, $links);
         Auth::logout();
