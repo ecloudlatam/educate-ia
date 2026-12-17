@@ -1,0 +1,59 @@
+<?php
+
+namespace App\Providers\Filament;
+
+use App\Filament\Pages\Workspace;
+use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
+use Filament\Facades\Filament;
+use Filament\Http\Middleware\Authenticate;
+use Filament\Http\Middleware\AuthenticateSession;
+use Filament\Http\Middleware\DisableBladeIconComponents;
+use Filament\Http\Middleware\DispatchServingFilamentEvent;
+use Filament\Panel;
+use Filament\Support\Colors\Color;
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
+use Illuminate\Routing\Middleware\SubstituteBindings;
+use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Support\ServiceProvider;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
+
+class PortalPanelsProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        foreach (['superuser' => 'admin', 'representative' => 'representante', 'teacher' => 'docente'] as $role => $path) {
+            Filament::registerPanel(fn (): Panel => $this->panel($role, $path));
+        }
+    }
+
+    private function panel(string $role, string $path): Panel
+    {
+        $panel = Panel::make()
+            ->id($role)
+            ->path($path)
+            ->login()
+            ->brandName('Educa IA')
+            ->colors(['primary' => Color::Teal])
+            ->pages([Workspace::class])
+            ->middleware([
+                EncryptCookies::class,
+                AddQueuedCookiesToResponse::class,
+                StartSession::class,
+                AuthenticateSession::class,
+                ShareErrorsFromSession::class,
+                VerifyCsrfToken::class,
+                SubstituteBindings::class,
+                DisableBladeIconComponents::class,
+                DispatchServingFilamentEvent::class,
+            ])
+            ->authMiddleware([Authenticate::class]);
+
+        if ($role === 'superuser') {
+            $panel->default()->plugin(FilamentShieldPlugin::make());
+        }
+
+        return $panel;
+    }
+}

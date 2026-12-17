@@ -1,0 +1,43 @@
+services:
+  portal:
+    build: .
+    env_file: .env
+    environment:
+      APP_URL: http://localhost:8080
+      AGENTS_URL: http://agents:8000
+      VISION_URL: http://vision:8000
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: educa
+      DB_USERNAME: educa
+      DB_PASSWORD: ${LOCAL_DB_PASSWORD:?Define LOCAL_DB_PASSWORD en portal/.env}
+    networks: [default, services]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - references:/app/storage/app/private
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: educa
+      POSTGRES_USER: educa
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Define LOCAL_DB_PASSWORD en portal/.env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U educa -d educa"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - database:/var/lib/postgresql/data
+volumes:
+  database:
+  references:
+
+networks:
+  services:
+    name: educa-services
+    external: true

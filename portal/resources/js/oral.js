@@ -1,0 +1,232 @@
+import { Conversation } from '@elevenlabs/client';
+import { FaceLivenessDetectorCore } from '@aws-amplify/ui-react-liveness';
+import '@aws-amplify/ui-react/styles.css';
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+
+export function mountExam() {
+    const exam = document.querySelector('#oral');
+    const verify = exam.querySelector('#verify');
+    const next = exam.querySelector('#next');
+    const status = exam.querySelector('#status');
+    const timer = exam.querySelector('#timer');
+    const question = exam.querySelector('#question');
+    const warning = exam.querySelector('#warning');
+    const video = exam.querySelector('video');
+    const csrf = document.querySelector('meta[name="csrf-token"]').content;
+    let verified = exam.dataset.verified === 'yes';
+    let stream;
+    let conversation;
+    let presenceTimer;
+    let countdown;
+    let state;
+    let completed = false;
+
+    async function api(path, data) {
+        const response = await fetch(exam.dataset.base + '/' + path, {
+            method: data === undefined ? 'GET' : 'POST',
+            headers: {
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrf,
+                ...(data instanceof FormData || data === undefined ? {} : { 'Content-Type': 'application/json' }),
+            },
+            body: data instanceof FormData || data === undefined ? data : JSON.stringify(data),
+            cache: 'no-store',
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(response.status >= 500 ? 'Un servicio del examen no está disponible. Intenta otra vez.' : result.message);
+        }
+        return result;
+    }
+
+    function showError(error) {
+        status.textContent = error.message || 'No se pudo completar esta acción.';
+    }
+
+    function stopCamera() {
+        completed = true;
+        clearTimeout(presenceTimer);
+        stream?.getTracks().forEach((track) => track.stop());
+        video.srcObject = null;
+    }
+
+    const frame = document.createElement('canvas');
+    frame.width = 416;
+    async function checkPresence() {
+        if (completed) return;
+        try {
+            if (video.readyState >= 2) {
+                frame.height = Math.round(frame.width * video.videoHeight / video.videoWidth);
+                frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+                const image = await new Promise((resolve) => frame.toBlob(resolve, 'image/jpeg', 0.7));
+                if (image) {
+                    const data = new FormData();
+                    data.append('frame', image, 'frame.jpg');
+                    const { warning: kind } = await api('presence', data);
+                    warning.textContent = {
+                        out_of_frame: 'Vuelve a colocarte frente a la cámara.',
+                        multiple_people: 'Se detectó otra persona en el encuadre.',
+                    }[kind] || '';
+                }
+            }
+        } catch {
+            warning.textContent = 'La supervisión por cámara está temporalmente indisponible.';
+        } finally {
+            if (!completed) presenceTimer = setTimeout(checkPresence, 2000);
+        }
+    }
+
+    function renderState(updated) {
+        state = updated;
+        if (state.finished) {
+            question.textContent = 'Examen finalizado';
+            next.hidden = true;
+            timer.textContent = '';
+            stopCamera();
+            return;
+        }
+        question.textContent = 'Pregunta ' + (state.position + 1) + ' de ' + state.total;
+        next.textContent = 'Escuchar pregunta';
+        next.hidden = Boolean(state.deadline);
+        next.disabled = false;
+    }
+
+    async function openCamera() {
+        const current = await api('state');
+        exam.querySelector('#session').hidden = false;
+        renderState(current);
+        if (completed) return;
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        video.srcObject = stream;
+        verify.hidden = true;
+        status.textContent = '';
+        if (current.deadline) {
+            status.textContent = 'La pregunta está en curso. Espera al siguiente turno.';
+            runClock(current);
+        }
+    }
+
+    verify.onclick = async () => {
+        verify.disabled = true;
+        status.textContent = '';
+        let root;
+        try {
+            if (verified) {
+                await openCamera();
+                return;
+            }
+            const session = await api('identity', {});
+            root = createRoot(exam.querySelector('#liveness'));
+            root.render(createElement(FaceLivenessDetectorCore, {
+                sessionId: session.sessionId,
+                region: session.region,
+                disableStartScreen: false,
+                config: { credentialProvider: async () => ({
+                    ...session.credentials, expiration: new Date(session.credentials.expiration),
+                }) },
+                onAnalysisComplete: async () => {
+                    root.unmount();
+                    try {
+                        await api('verify', {});
+                        verified = true;
+                        await openCamera();
+                    } catch (error) {
+                        showError(error);
+                        verify.disabled = false;
+                    }
+                },
+                onError: () => {
+                    root.unmount();
+                    status.textContent = 'No se pudo completar la prueba de vida. Inténtalo de nuevo.';
+                    verify.disabled = false;
+                },
+            }));
+        } catch (error) {
+            showError(error);
+        } finally {
+            if (!root) verify.disabled = false;
+        }
+    };
+
+    function runClock(current) {
+        clearInterval(countdown);
+        const end = performance.now() + Math.max(0, current.deadline - current.serverTime) * 1000;
+        const tick = async () => {
+            const remaining = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+            timer.textContent = remaining + ' s';
+            if (remaining > 0) return;
+            clearInterval(countdown);
+            const active = conversation;
+            conversation = undefined;
+            active?.setMicMuted(true);
+            try {
+                if (active) await active.endSession();
+                renderState(await api('state'));
+                status.textContent = '';
+                if (state.deadline && !state.finished) runClock(state);
+                else if (!state.finished) next.click();
+            } catch (error) {
+                showError(error);
+                verify.hidden = false;
+                verify.textContent = 'Recargar estado';
+            }
+        };
+        countdown = setInterval(tick, 200);
+        void tick();
+    }
+
+    next.onclick = async () => {
+        if (!stream?.active) return;
+        next.disabled = true;
+        status.textContent = 'Conectando con el agente…';
+        let spoke = false;
+        let ended = false;
+        let started = false;
+        let resolvePlayback;
+        const playback = new Promise((resolve) => { resolvePlayback = resolve; });
+        const position = state.position;
+        try {
+            const { signed_url: signedUrl, binding } = await api('voice', {});
+            conversation = await Conversation.startSession({
+                signedUrl,
+                connectionType: 'websocket',
+                dynamicVariables: { oral_binding: binding },
+                overrides: { agent: { firstMessage: state.question } },
+                onModeChange: ({ mode }) => {
+                    if (mode === 'speaking') spoke = true;
+                    if (spoke && mode === 'listening') resolvePlayback(true);
+                },
+                onDisconnect: () => {
+                    ended = true;
+                    resolvePlayback(false);
+                    if (started && conversation) status.textContent = 'La llamada se desconectó. El turno conserva su plazo.';
+                },
+            });
+            conversation.setMicMuted(true);
+            const timeout = setTimeout(() => resolvePlayback(false), 45000);
+            const played = await playback;
+            clearTimeout(timeout);
+            if (!played || ended) throw new Error('No se pudo reproducir la pregunta.');
+            const current = await api('start', { position, conversationId: conversation.getId() });
+            if (!current.deadline || current.position !== position) throw new Error('El turno ya cambió.');
+            started = true;
+            status.textContent = 'Responde en voz alta.';
+            next.hidden = true;
+            question.textContent = state.question;
+            conversation.setMicMuted(false);
+            if (!presenceTimer) void checkPresence();
+            runClock(current);
+        } catch (error) {
+            if (conversation) await conversation.endSession().catch(() => {});
+            conversation = undefined;
+            showError(error);
+            next.disabled = false;
+        }
+    };
+
+    window.addEventListener('pagehide', () => {
+        stopCamera();
+        conversation?.endSession();
+    });
+}

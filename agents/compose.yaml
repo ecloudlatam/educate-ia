@@ -1,0 +1,12 @@
+services:
+  agents:
+    build: .
+    env_file: .env
+    networks: [services]
+    ports:
+      - "127.0.0.1:8001:8000"
+
+networks:
+  services:
+    name: educa-services
+    external: true

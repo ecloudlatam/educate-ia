@@ -1,0 +1,200 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Filament\Pages\Workspace;
+use Illuminate\Contracts\View\View;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Resend\Client;
+use stdClass;
+
+class TeacherController extends Controller
+{
+    public function loginForm(): View
+    {
+        return view('login');
+    }
+
+    public function login(Request $request): RedirectResponse
+    {
+        $request->merge(['email' => Str::lower($request->string('email')->trim()->toString())]);
+        $credentials = $request->validate(['email' => 'required|email', 'password' => 'required|string']);
+        if (! Auth::attempt($credentials)) {
+            return back()->withErrors(['email' => 'Credenciales incorrectas.'])->onlyInput('email');
+        }
+        $request->session()->regenerate();
+
+        return redirect()->intended(route('dashboard'));
+    }
+
+    public function logout(Request $request): RedirectResponse
+    {
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect()->route('login');
+    }
+
+    private function tenant(Request $request): int
+    {
+        abort_unless($request->user()->mayUseWorkspace('teacher'), 403);
+
+        return (int) $request->user()->institution_id;
+    }
+
+    public function index(Request $request): RedirectResponse
+    {
+        $this->tenant($request);
+
+        return new RedirectResponse(Workspace::getUrl(panel: 'teacher'));
+    }
+
+    public function student(Request $request): RedirectResponse
+    {
+        $tenant = $this->tenant($request);
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => 'required|email|max:255',
+            'reference' => 'required|image|mimes:jpeg,png|max:4096',
+        ]);
+        if (DB::table('students')->where('institution_id', $tenant)->where('email', $data['email'])->exists()) {
+            return back()->withErrors(['email' => 'El estudiante ya está registrado.']);
+        }
+        $reference = $request->file('reference')->store('references/'.$tenant, 'local');
+        abort_unless($reference, 500);
+        try {
+            DB::table('students')->insert([
+                'institution_id' => $tenant, 'name' => $data['name'], 'email' => $data['email'], 'reference' => $reference,
+            ]);
+        } catch (\Throwable $exception) {
+            Storage::disk('local')->delete($reference);
+
+            throw $exception;
+        }
+
+        return back()->with('notice', 'Estudiante registrado.');
+    }
+
+    public function exam(Request $request): RedirectResponse
+    {
+        $tenant = $this->tenant($request);
+        $data = $request->validate([
+            'title' => 'required|string|max:150',
+            'scenario' => 'required|string|max:4000',
+            'syllabus' => 'required|string|max:4000',
+            'questions' => 'required|string|max:12000',
+            'rubric' => 'required|string|max:12000',
+        ]);
+        $questions = preg_split('/\R/u', $data['questions'], -1, PREG_SPLIT_NO_EMPTY);
+        $questions = array_values(array_filter(array_map('trim', $questions), fn ($question) => $question !== ''));
+        if (! $questions || count($questions) > 30 || collect($questions)->contains(fn ($question) => mb_strlen($question) > 500)) {
+            return back()->withInput()->withErrors(['questions' => 'Ingresa entre 1 y 30 preguntas de máximo 500 caracteres, una por línea.']);
+        }
+        DB::table('exams')->insert([
+            ...$data,
+            'questions' => json_encode($questions, JSON_THROW_ON_ERROR),
+            'institution_id' => $tenant,
+            'user_id' => $request->user()->id,
+        ]);
+
+        return back()->with('notice', 'Evaluación creada.');
+    }
+
+    public function invite(Request $request, int $exam): RedirectResponse
+    {
+        [$url] = $this->createInvitation($request, $exam);
+
+        return back()->with('invite', $url);
+    }
+
+    public function emailInvitation(Request $request, int $exam): RedirectResponse
+    {
+        abort_unless(config('services.resend.key') && config('services.resend.from'), 503, 'Configura Resend para enviar invitaciones.');
+        [$url, $student] = $this->createInvitation($request, $exam);
+        try {
+            app(Client::class)->emails->send([
+                'from' => config('services.resend.from'),
+                'to' => [$student->email],
+                'subject' => 'Tu evaluación oral',
+                'text' => "Abre este enlace para dar tu evaluación oral. Vence en 48 horas.\n\n".$url,
+            ]);
+        } catch (\Throwable $exception) {
+            logger()->warning('Resend no pudo enviar una invitación.', ['error' => $exception::class]);
+
+            return back()->with('invite', $url)->withErrors(['mail' => 'El correo no salió. Puedes compartir este enlace.']);
+        }
+
+        return back()->with('notice', 'Invitación enviada.')->with('invite', $url);
+    }
+
+    private function createInvitation(Request $request, int $exam): array
+    {
+        $tenant = $this->tenant($request);
+        abort_unless(DB::table('exams')->where('institution_id', $tenant)
+            ->where('user_id', $request->user()->id)->find($exam), 404);
+        $data = $request->validate(['student' => 'required|integer']);
+        $student = DB::table('students')->where('institution_id', $tenant)->find($data['student']);
+        abort_unless($student, 404);
+
+        $token = Str::random(64);
+        DB::table('attempts')->insert([
+            'exam_id' => $exam, 'student_id' => $student->id, 'token_hash' => hash('sha256', $token),
+            'expires_at' => now()->addDays(2)->timestamp,
+        ]);
+
+        return [route('oral.show', $token), $student];
+    }
+
+    private function ownedAttempt(Request $request, int $attempt): stdClass
+    {
+        $record = DB::table('attempts')->join('exams', 'attempts.exam_id', '=', 'exams.id')
+            ->join('students', 'attempts.student_id', '=', 'students.id')
+            ->where('exams.institution_id', $this->tenant($request))->where('exams.user_id', $request->user()->id)
+            ->where('attempts.id', $attempt)
+            ->first(['attempts.*', 'exams.rubric', 'exams.questions', 'exams.title', 'students.name']);
+        abort_unless($record, 404);
+
+        return $record;
+    }
+
+    public function review(Request $request, int $attempt): View
+    {
+        return view('review', [
+            'attempt' => $this->ownedAttempt($request, $attempt),
+            'answers' => DB::table('answers')->where('attempt_id', $attempt)->orderBy('position')->get(),
+            'warnings' => DB::table('camera_warnings')->where('attempt_id', $attempt)->orderBy('observed_at')->get(),
+        ]);
+    }
+
+    public function transcript(Request $request, int $attempt): RedirectResponse
+    {
+        abort_unless($this->ownedAttempt($request, $attempt)->finished_at, 409);
+        abort_unless(config('exam.internal_token'), 503);
+        $answers = DB::table('answers')->where('attempt_id', $attempt)->whereNull('transcript')->get();
+        foreach ($answers as $answer) {
+            $text = Http::baseUrl(config('exam.agents_url'))->withToken(config('exam.internal_token'))
+                ->timeout(20)->get('/transcript/'.rawurlencode($answer->conversation_id), ['binding' => $answer->conversation_binding])->throw()->json('text');
+            if (is_string($text)) {
+                DB::table('answers')->where('id', $answer->id)->update(['transcript' => $text]);
+            }
+        }
+
+        return back();
+    }
+
+    public function grade(Request $request, int $attempt): RedirectResponse
+    {
+        abort_unless($this->ownedAttempt($request, $attempt)->finished_at, 409);
+        $data = $request->validate(['grade' => 'required|integer|min:0|max:100', 'feedback' => 'nullable|string|max:12000']);
+        DB::table('attempts')->where('id', $attempt)->update($data);
+
+        return back()->with('notice', 'Calificación guardada.');
+    }
+}

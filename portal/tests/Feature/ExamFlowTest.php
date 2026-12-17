@@ -1,0 +1,190 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Resend\Client;
+use Resend\Contracts\Transporter;
+use Resend\ValueObjects\Transporter\BaseUri;
+use Resend\ValueObjects\Transporter\Headers;
+use Tests\TestCase;
+
+class ExamFlowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_invitation_and_grades_are_isolated_by_tenant(): void
+    {
+        [$teacher, $student, $exam] = $this->fixtures();
+        $otherId = DB::table('institutions')->insertGetId(['name' => 'Otra institución']);
+        $other = User::factory()->create(['institution_id' => $otherId]);
+        $other->assignRole('teacher');
+
+        $this->actingAs($other)->post(route('exams.invite', $exam), ['student' => $student])->assertNotFound();
+        $this->actingAs($teacher)->get('/docente')->assertOk()->assertSee('Examen de prueba');
+        $this->post(route('exams.invite', $exam), ['student' => $student])->assertRedirect()->assertSessionHas('invite');
+        $attempt = DB::table('attempts')->sole();
+        $this->actingAs($other)->get(route('attempts.review', $attempt->id))->assertNotFound();
+        $this->actingAs($teacher)->get(route('attempts.review', $attempt->id))->assertOk();
+        $this->post(route('attempts.grade', $attempt->id), ['grade' => 80])->assertConflict();
+        DB::table('attempts')->where('id', $attempt->id)->update(['finished_at' => now()->timestamp]);
+        $this->post(route('attempts.grade', $attempt->id), ['grade' => 80])->assertRedirect();
+        $this->assertDatabaseHas('attempts', ['id' => $attempt->id, 'grade' => 80]);
+    }
+
+    public function test_face_verification_is_required_once_and_every_turn_has_a_fixed_deadline(): void
+    {
+        [, $student, $exam] = $this->fixtures();
+        config(['exam.internal_token' => 'test-token']);
+        Storage::fake('local')->put('reference.jpg', 'reference');
+        Http::preventStrayRequests();
+        Http::fake([
+            '127.0.0.1:8002/identity/session' => Http::response(['sessionId' => 'liveness-session']),
+            '127.0.0.1:8002/identity/verify' => Http::sequence()
+                ->push(['verified' => false])->push(['verified' => true]),
+            '127.0.0.1:8001/session' => Http::response(['signed_url' => 'wss://test']),
+        ]);
+        $attempt = DB::table('attempts')->insertGetId([
+            'exam_id' => $exam, 'student_id' => $student,
+            'token_hash' => hash('sha256', 'fixture-token'), 'expires_at' => now()->addDays(2)->timestamp,
+        ]);
+        $this->freezeTime();
+        $base = '/oral/fixture-token';
+
+        $this->getJson($base.'/state')->assertForbidden();
+        $this->postJson($base.'/voice')->assertForbidden();
+        $this->postJson($base.'/identity')->assertOk();
+        $this->postJson($base.'/verify')->assertUnprocessable();
+        $this->getJson($base.'/state')->assertForbidden();
+        $this->postJson($base.'/verify')->assertOk();
+        $this->postJson($base.'/identity')->assertConflict();
+
+        $this->postJson($base.'/voice')->assertOk();
+        $turn = ['position' => 0, 'conversationId' => 'conv_first'];
+        $this->postJson($base.'/start', $turn)->assertOk()->assertJsonPath('deadline', $deadline = now()->timestamp + 60);
+        $this->travel(30)->seconds();
+        $this->postJson($base.'/start', $turn)->assertOk()->assertJsonPath('deadline', $deadline);
+        $this->getJson($base.'/state')->assertOk()->assertJsonPath('deadline', $deadline);
+        $this->travel(30)->seconds();
+        $this->getJson($base.'/state')->assertOk()->assertJsonPath('position', 1)->assertJsonPath('deadline', null);
+        $this->postJson($base.'/start', $turn)->assertConflict();
+        $this->postJson($base.'/voice')->assertOk();
+        $this->postJson($base.'/start', ['position' => 1, 'conversationId' => 'conv_second'])->assertOk();
+        $this->travel(60)->seconds();
+        $this->getJson($base.'/state')->assertExactJson(['finished' => true]);
+        $this->assertDatabaseHas('attempts', ['id' => $attempt, 'finished_at' => now()->timestamp]);
+    }
+
+    public function test_superuser_creates_an_institution_and_its_representative_creates_its_teacher(): void
+    {
+        $this->artisan('educa:superuser', ['name' => 'Admin', 'email' => 'admin@example.test'])
+            ->expectsQuestion('Contraseña del superusuario', 'super-long-password')
+            ->assertSuccessful();
+
+        $admin = User::query()->where('email', 'admin@example.test')->sole();
+        $data = [
+            'institution' => 'Colegio Central',
+            'name' => 'Representante',
+            'email' => 'representative@example.test',
+            'password' => 'initial-password',
+            'password_confirmation' => 'initial-password',
+        ];
+        $this->actingAs($admin)->get(route('dashboard'))->assertRedirect('/admin');
+        $this->get('/admin')->assertOk();
+        $this->get('/docente')->assertForbidden();
+        $this->get('/admin/shield/roles')->assertOk();
+        $this->get('/admin/shield/roles/create')->assertForbidden();
+        $this->post(route('institutions.store'), $data)->assertRedirect();
+
+        $representative = User::query()->where('email', $data['email'])->sole();
+        $this->assertSame('representative', $representative->role);
+        $this->flushSession();
+        $this->actingAs($representative)->get(route('dashboard'))->assertRedirect('/representante');
+        $this->get('/representante')->assertSee('Colegio Central');
+        $this->get('/admin')->assertForbidden();
+        $this->post(route('institutions.store'), $data)->assertForbidden();
+        $this->post(route('teachers.store'), [
+            ...$data, 'email' => 'teacher@example.test', 'institution_id' => 9000, 'role' => 'superuser',
+        ])->assertRedirect();
+
+        $teacher = User::query()->where('email', 'teacher@example.test')->sole();
+        $this->assertSame($representative->institution_id, $teacher->institution_id);
+        $this->assertSame('teacher', $teacher->role);
+        $this->flushSession();
+        $this->actingAs($teacher)->get(route('dashboard'))->assertRedirect('/docente');
+        $this->get('/docente')->assertOk();
+        $this->post(route('teachers.store'), $data)->assertForbidden();
+    }
+
+    public function test_teacher_can_send_a_student_invitation_with_resend(): void
+    {
+        [$teacher, $student, $exam] = $this->fixtures();
+        config([
+            'services.resend.key' => 'test-resend-key',
+            'services.resend.from' => 'Educa IA <exams@example.test>',
+        ]);
+        $transport = \Mockery::mock(Transporter::class);
+        $transport->shouldReceive('request')->once()->withArgs(function ($payload) {
+            $request = $payload->toRequest(
+                BaseUri::from('api.resend.com'),
+                new Headers([]),
+            );
+            $data = json_decode((string) $request->getBody(), true);
+
+            return $request->getMethod() === 'POST' && $request->getUri()->getPath() === '/emails'
+                && $data['to'] === ['student@example.test'] && str_contains($data['text'], '/oral/');
+        })->andReturn(['id' => 'sent-email']);
+        $client = new Client($transport);
+        $this->instance(Client::class, $client);
+
+        $this->actingAs($teacher)->post(route('exams.email', $exam), ['student' => $student])
+            ->assertRedirect()->assertSessionHas('notice', 'Invitación enviada.');
+        $this->assertDatabaseCount('attempts', 1);
+    }
+
+    public function test_presence_warning_requires_two_samples_and_is_logged_once(): void
+    {
+        [, $student, $exam] = $this->fixtures();
+        config(['exam.internal_token' => 'test-token']);
+        Http::preventStrayRequests();
+        Http::fake(['127.0.0.1:8002/presence' => Http::sequence()
+            ->push(['people' => 0])->push(['people' => 0])->push(['people' => 0])->push(['people' => 1])]);
+        $attempt = DB::table('attempts')->insertGetId([
+            'exam_id' => $exam,
+            'student_id' => $student,
+            'token_hash' => hash('sha256', 'monitoring-token'),
+            'verified_at' => now()->timestamp,
+            'expires_at' => now()->addDay()->timestamp,
+            'browser_binding' => hash('sha256', 'session-marker'),
+        ]);
+        $this->withSession(['oral.'.$attempt => 'session-marker']);
+        foreach ([null, 'out_of_frame', 'out_of_frame', null] as $warning) {
+            $this->post('/oral/monitoring-token/presence', [
+                'frame' => UploadedFile::fake()->create('frame.jpg', 10, 'image/jpeg'),
+            ], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('warning', $warning);
+        }
+        $this->assertDatabaseCount('camera_warnings', 1);
+    }
+
+    private function fixtures(): array
+    {
+        $tenant = DB::table('institutions')->insertGetId(['name' => 'Institución de prueba']);
+        $teacher = User::factory()->create(['institution_id' => $tenant]);
+        $teacher->assignRole('teacher');
+        $student = DB::table('students')->insertGetId([
+            'institution_id' => $tenant, 'name' => 'Estudiante', 'email' => 'student@example.test', 'reference' => 'reference.jpg',
+        ]);
+        $exam = DB::table('exams')->insertGetId([
+            'institution_id' => $tenant, 'user_id' => $teacher->id, 'title' => 'Examen de prueba',
+            'scenario' => 'Escenario', 'syllabus' => 'Temario', 'rubric' => 'Criterios',
+            'questions' => json_encode(['Primera pregunta', 'Segunda pregunta']),
+        ]);
+
+        return [$teacher, $student, $exam];
+    }
+}

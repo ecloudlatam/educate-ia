@@ -1,0 +1,186 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Contracts\View\View;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use stdClass;
+
+class ExamController extends Controller
+{
+    private function service(string $name): PendingRequest
+    {
+        abort_unless(config('exam.internal_token'), 503, 'Falta configurar los servicios del examen.');
+
+        return Http::baseUrl(config("exam.{$name}_url"))
+            ->withToken(config('exam.internal_token'))->acceptJson()->timeout(25);
+    }
+
+    private function attempt(Request $request, string $token, bool $verified = true): stdClass
+    {
+        $attempt = DB::table('attempts')->where('token_hash', hash('sha256', $token))->first();
+        abort_unless($attempt && $attempt->expires_at > now()->timestamp, 404);
+        if ($attempt->browser_binding) {
+            $binding = $request->session()->get('oral.'.$attempt->id, '');
+            abort_unless(hash_equals($attempt->browser_binding, hash('sha256', $binding)), 403);
+        }
+        abort_if($verified && ! $attempt->verified_at, 403);
+
+        return $attempt;
+    }
+
+    public function show(Request $request, string $token): View
+    {
+        $attempt = $this->attempt($request, $token, false);
+
+        return view('oral', [
+            'exam' => DB::table('exams')->find($attempt->exam_id),
+            'base' => route('oral.show', $token),
+            'verified' => (bool) $attempt->verified_at,
+        ]);
+    }
+
+    public function identity(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token, false);
+        abort_if($attempt->verified_at, 409);
+        $session = $this->service('vision')->post('/identity/session')->throw()->json();
+        $request->session()->put('liveness.'.$attempt->id, $session['sessionId']);
+
+        return response()->json($session)->header('Cache-Control', 'no-store');
+    }
+
+    public function verify(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token, false);
+        $session = $request->session()->get('liveness.'.$attempt->id);
+        abort_unless($session && ! $attempt->verified_at, 409);
+
+        $student = DB::table('students')->find($attempt->student_id);
+        $reference = Storage::disk('local')->get($student->reference);
+        abort_unless($reference, 409, 'La foto de referencia no está disponible.');
+
+        $result = $this->service('vision')->attach('reference', $reference, 'reference.jpg')
+            ->post('/identity/verify', ['session_id' => $session])->throw()->json();
+        abort_unless($result['verified'] ?? false, 422, 'No pudimos verificar tu identidad. Inténtalo de nuevo.');
+        abort_unless(DB::table('attempts')->where('id', $attempt->id)
+            ->whereNull('verified_at')
+            ->update(['verified_at' => now()->timestamp, 'browser_binding' => hash('sha256', $binding = Str::random(64))]), 409);
+        $request->session()->put('oral.'.$attempt->id, $binding);
+        $request->session()->forget('liveness.'.$attempt->id);
+
+        return response()->json(['verified' => true]);
+    }
+
+    private function current(stdClass $attempt): array
+    {
+        return DB::transaction(function () use ($attempt) {
+            $attempt = DB::table('attempts')->lockForUpdate()->find($attempt->id);
+            $questions = json_decode(DB::table('exams')->find($attempt->exam_id)->questions, true);
+            $answers = DB::table('answers')->where('attempt_id', $attempt->id);
+            (clone $answers)->whereNull('closed_at')->where('deadline', '<=', now()->timestamp)
+                ->update(['closed_at' => DB::raw('deadline')]);
+            $position = (clone $answers)->whereNotNull('closed_at')->count();
+
+            if ($position >= count($questions)) {
+                if (! $attempt->finished_at) {
+                    DB::table('attempts')->where('id', $attempt->id)->update(['finished_at' => now()->timestamp]);
+                }
+
+                return ['finished' => true];
+            }
+
+            $answer = $answers->where('position', $position)->first();
+
+            return [
+                'finished' => false,
+                'position' => $position,
+                'total' => count($questions),
+                'question' => $questions[$position],
+                'deadline' => $answer?->deadline,
+                'serverTime' => now()->timestamp,
+            ];
+        }, 3);
+    }
+
+    public function state(Request $request, string $token): JsonResponse
+    {
+        return response()->json($this->current($this->attempt($request, $token)));
+    }
+
+    public function voice(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        $state = $this->current($attempt);
+        abort_if($state['finished'] || $state['deadline'], 409);
+
+        $voice = $this->service('agents')->post('/session')->throw()->json();
+        $binding = Str::random(48);
+        $request->session()->put('conversation.'.$attempt->id.'.'.$state['position'], $binding);
+
+        return response()->json([...$voice, 'binding' => $binding])
+            ->header('Cache-Control', 'no-store');
+    }
+
+    public function start(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        $data = $request->validate([
+            'position' => 'required|integer|min:0',
+            'conversationId' => 'required|string|max:100|regex:/^[a-zA-Z0-9_-]+$/',
+        ]);
+
+        $binding = $request->session()->get('conversation.'.$attempt->id.'.'.$data['position']);
+        abort_unless($binding, 409);
+
+        DB::transaction(function () use ($attempt, $data, $binding) {
+            $state = $this->current($attempt);
+            abort_if($state['finished'] || $data['position'] !== $state['position'], 409);
+            if (! $state['deadline']) {
+                DB::table('answers')->insert([
+                    'attempt_id' => $attempt->id,
+                    'position' => $state['position'],
+                    'conversation_id' => $data['conversationId'],
+                    'conversation_binding' => $binding,
+                    'deadline' => now()->timestamp + 60,
+                ]);
+            }
+        }, 3);
+
+        return response()->json($this->current($attempt));
+    }
+
+    public function presence(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        abort_if($attempt->finished_at, 409);
+        $request->validate(['frame' => 'required|file|mimes:jpg,jpeg|max:500']);
+        $result = $this->service('vision')->attach('frame', $request->file('frame')->get(), 'frame.jpg')
+            ->post('/presence')->throw()->json();
+        $kind = match (true) {
+            $result['people'] === 0 => 'out_of_frame',
+            $result['people'] > 1 => 'multiple_people',
+            default => null,
+        };
+        $key = 'presence.'.$attempt->id;
+        $previous = $request->session()->get($key, []);
+        $repeated = $kind && ($previous['kind'] ?? null) === $kind
+            && now()->timestamp - ($previous['at'] ?? 0) <= 8;
+        $alert = $repeated ? $kind : null;
+
+        if ($alert && ! ($previous['logged'] ?? false)) {
+            DB::table('camera_warnings')->insert([
+                'attempt_id' => $attempt->id, 'kind' => $kind, 'observed_at' => now()->timestamp,
+            ]);
+        }
+        $request->session()->put($key, ['kind' => $kind, 'at' => now()->timestamp, 'logged' => (bool) $alert]);
+
+        return response()->json(['warning' => $alert]);
+    }
+}
