@@ -51,7 +51,7 @@ class Workspace extends Page
                         $join->on('users.institution_id', '=', 'institutions.id')->where('users.role', 'representative');
                     })
                     ->orderBy('institutions.name')
-                    ->get(['institutions.name', 'users.name as representative', 'users.email']),
+                    ->get(['institutions.name', 'users.name as representative', 'users.email', 'users.id as representative_id', 'users.pending_activation']),
             ];
         }
 

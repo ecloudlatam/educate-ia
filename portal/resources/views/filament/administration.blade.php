@@ -1,23 +1,45 @@
-@if(isset($institution))<p class="text-lg font-medium">{{ $institution->name }}</p>@endif
-<section>
-    <h2>Crear institución</h2>
+<x-filament::section>
+    <x-slot name="heading">Crear institución</x-slot>
     <form method="post" action="{{ route('institutions.store') }}">
         @csrf
-        <label>Nombre de la institución <input name="institution" value="{{ old('institution') }}" required maxlength="255"></label>
-        <label>Nombre del representante <input name="name" value="{{ old('name') }}" required maxlength="120"></label>
-        <label>Correo del representante <input name="email" value="{{ old('email') }}" type="email" required maxlength="255"></label>
-        <label>Contraseña inicial <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
-        <label>Confirma la contraseña <input name="password_confirmation" type="password" autocomplete="new-password" minlength="12" required></label>
-        <button>Crear institución y representante</button>
+        <div class="space-y-4">
+            <label>Nombre de la institución
+                <x-filament::input.wrapper><x-filament::input name="institution" :value="old('institution')" required maxlength="255" /></x-filament::input.wrapper>
+            </label>
+            <label>Nombre del representante
+                <x-filament::input.wrapper><x-filament::input name="name" :value="old('name')" required maxlength="120" /></x-filament::input.wrapper>
+            </label>
+            <label>Correo del representante
+                <x-filament::input.wrapper><x-filament::input name="email" :value="old('email')" type="email" required maxlength="255" /></x-filament::input.wrapper>
+            </label>
+            <x-filament::button type="submit">Crear y enviar invitación</x-filament::button>
+        </div>
     </form>
-</section>
-<section>
-    <h2>Instituciones registradas</h2>
-    <ul>
+</x-filament::section>
+
+<x-filament::section>
+    <x-slot name="heading">Instituciones registradas</x-slot>
+    <ul class="divide-y divide-gray-200 dark:divide-gray-700">
     @forelse ($institutions as $institution)
-        <li>{{ $institution->name }}@if ($institution->representative) · {{ $institution->representative }} ({{ $institution->email }})@endif</li>
+        <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div>
+                <p class="font-medium">{{ $institution->name }}</p>
+                @if ($institution->representative)
+                    <p>{{ $institution->representative }} · {{ $institution->email }}</p>
+                @endif
+            </div>
+            @if ($institution->pending_activation)
+                <form method="post" action="{{ route('representatives.resend', $institution->representative_id) }}">
+                    @csrf
+                    <x-filament::badge color="warning">Pendiente de activación</x-filament::badge>
+                    <x-filament::button type="submit" color="gray" size="sm">Reenviar invitación</x-filament::button>
+                </form>
+            @elseif ($institution->representative_id)
+                <x-filament::badge color="success">Cuenta activa</x-filament::badge>
+            @endif
+        </li>
     @empty
         <li>Aún no hay instituciones.</li>
     @endforelse
     </ul>
-</section>
+</x-filament::section>

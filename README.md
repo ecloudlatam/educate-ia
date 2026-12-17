@@ -22,19 +22,19 @@ Monorepo de evaluaciones orales. El docente crea un examen en Laravel, comparte 
    docker compose --env-file portal/.env -f portal/compose.yaml exec portal php artisan educa:superuser "Mi nombre" admin@example.com
    ```
 
-3. Abre [el portal local](http://localhost:8080) con el superusuario y crea una institución y su representante. El representante inicia sesión y da de alta a los docentes de su institución. Cada docente puede registrar estudiantes, crear evaluaciones y compartir invitaciones. Para enviarlas por correo, configura `RESEND_API_KEY` y `RESEND_FROM` con un remitente en un dominio verificado en Resend. Al revisar un intento finalizado, pulsa **Actualizar transcripciones** para importar las respuestas cuando ElevenLabs haya terminado de procesarlas.
+3. Abre [el portal local](http://localhost:8080) con el superusuario y crea una institución e indica el nombre y correo de su representante. Resend envía un enlace para que el representante defina su contraseña. Si el enlace vence, el superusuario puede reenviar la invitación desde Instituciones. El representante activa su cuenta e ingresa para dar de alta a sus docentes. Cada docente puede registrar estudiantes, crear evaluaciones y compartir invitaciones. Para enviarlas por correo, configura `RESEND_API_KEY` y `RESEND_FROM` con un remitente en un dominio verificado en Resend. Al revisar un intento finalizado, pulsa **Actualizar transcripciones** para importar las respuestas cuando ElevenLabs haya terminado de procesarlas.
 
 ## Paneles del portal
 
-El inicio de sesión general en `/login` dirige a cada cuenta al panel que le corresponde.
+La portada pública está en `/`. El acceso de Filament en `/admin/login` dirige a cada cuenta al panel que le corresponde.
 
 | Ruta | Perfil | Funciones |
 | --- | --- | --- |
-| `/admin` | Superusuario | Alta de instituciones y representantes. Consulta de roles en Shield. |
+| `/admin` | Superusuario | Alta de instituciones, envío y reenvío de invitaciones y gestión de permisos de representantes y docentes con Shield. |
 | `/representante` | Representante | Alta y consulta de docentes de su institución. |
 | `/docente` | Docente | Estudiantes, evaluaciones, invitaciones y revisión de intentos propios. |
 
-Ejecuta las migraciones al actualizar una instalación existente. Estas crean los permisos de Shield y los asignan a las cuentas según su rol previo. Los cambios de permisos se gestionan en el código de despliegue. Composer publica los recursos estáticos de Filament al instalar las dependencias.
+Ejecuta las migraciones al actualizar una instalación existente. Estas crean los permisos de Shield y los asignan a las cuentas según su rol previo. En Shield el superusuario puede ajustar el acceso al panel y las operaciones de docentes y representantes. Composer publica los recursos estáticos de Filament al instalar las dependencias.
 
 ## Railway
 

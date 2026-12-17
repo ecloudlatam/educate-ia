@@ -2,24 +2,30 @@
 
 use App\Http\Controllers\AdministrationController;
 use App\Http\Controllers\ExamController;
+use App\Http\Controllers\RepresentativeInvitationController;
 use App\Http\Controllers\TeacherController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/login', [TeacherController::class, 'loginForm'])->name('login');
-Route::post('/login', [TeacherController::class, 'login'])->middleware('throttle:8,1');
+Route::view('/', 'landing')->name('landing');
+Route::redirect('/login', '/admin/login')->name('login');
+Route::middleware('throttle:8,1,representative-activation')->group(function () {
+    Route::get('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'show'])->name('representatives.activation');
+    Route::post('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'activate'])->name('representatives.activate');
+});
 Route::middleware('auth')->group(function () {
-    Route::get('/', [AdministrationController::class, 'index'])->name('dashboard');
+    Route::get('/dashboard', [AdministrationController::class, 'index'])->name('dashboard');
     Route::get('/teacher', [TeacherController::class, 'index'])->name('teacher.dashboard');
     Route::post('/institutions', [AdministrationController::class, 'institution'])->name('institutions.store');
-    Route::post('/teachers', [AdministrationController::class, 'teacher'])->name('teachers.store');
+    Route::post('/representatives/{user}/invite', [AdministrationController::class, 'resend'])->middleware('throttle:8,1,representative-invite')->name('representatives.resend');
+    Route::post('/teachers', [AdministrationController::class, 'teacher'])->middleware('can:teachers.manage')->name('teachers.store');
     Route::post('/logout', [TeacherController::class, 'logout'])->name('logout');
-    Route::post('/students', [TeacherController::class, 'student'])->name('students.store');
-    Route::post('/exams', [TeacherController::class, 'exam'])->name('exams.store');
-    Route::post('/exams/{exam}/invite', [TeacherController::class, 'invite'])->name('exams.invite');
-    Route::post('/exams/{exam}/invite/email', [TeacherController::class, 'emailInvitation'])->middleware('throttle:10,1')->name('exams.email');
-    Route::get('/attempts/{attempt}', [TeacherController::class, 'review'])->name('attempts.review');
-    Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->name('attempts.transcript');
-    Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->name('attempts.grade');
+    Route::post('/students', [TeacherController::class, 'student'])->middleware('can:students.manage')->name('students.store');
+    Route::post('/exams', [TeacherController::class, 'exam'])->middleware('can:exams.manage')->name('exams.store');
+    Route::post('/exams/{exam}/invite', [TeacherController::class, 'invite'])->middleware('can:exams.manage')->name('exams.invite');
+    Route::post('/exams/{exam}/invite/email', [TeacherController::class, 'emailInvitation'])->middleware('throttle:10,1')->middleware('can:exams.manage')->name('exams.email');
+    Route::get('/attempts/{attempt}', [TeacherController::class, 'review'])->middleware('can:attempts.review')->name('attempts.review');
+    Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware('can:attempts.review')->name('attempts.transcript');
+    Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->middleware('can:attempts.review')->name('attempts.grade');
 });
 
 Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {

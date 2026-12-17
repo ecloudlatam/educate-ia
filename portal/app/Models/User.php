@@ -29,7 +29,7 @@ class User extends Authenticatable implements FilamentUser
 
     public function mayUseWorkspace(string $role): bool
     {
-        return $this->role === $role
+        return ! $this->pending_activation && $this->role === $role
             && ($role === 'superuser' || $this->institution_id !== null)
             && $this->can('workspace.'.$role);
     }
@@ -43,6 +43,7 @@ class User extends Authenticatable implements FilamentUser
     {
         return [
             'email_verified_at' => 'datetime',
+            'pending_activation' => 'boolean',
             'password' => 'hashed',
         ];
     }

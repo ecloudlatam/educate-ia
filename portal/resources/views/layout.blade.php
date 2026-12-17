@@ -16,6 +16,7 @@
         .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:1rem}
         .warning{color:#803504} li{margin:.35rem 0} pre{white-space:pre-wrap;font:inherit} [hidden]{display:none!important}
     </style>
+    @filamentStyles
     @yield('assets')
 </head>
 <body><main>

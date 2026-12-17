@@ -10,10 +10,10 @@ class ExampleTest extends TestCase
     /**
      * A basic test example.
      */
-    public function test_the_portal_redirects_guests_to_login(): void
+    public function test_the_portal_shows_a_public_landing_page(): void
     {
         $response = $this->get('/');
 
-        $response->assertRedirect(route('login'));
+        $response->assertOk()->assertSee('Evaluaciones orales para tu institución')->assertSee('/admin/login');
     }
 }

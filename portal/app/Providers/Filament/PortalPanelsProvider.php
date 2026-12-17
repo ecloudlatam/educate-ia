@@ -2,7 +2,9 @@
 
 namespace App\Providers\Filament;
 
+use App\Filament\Pages\PortalLogin;
 use App\Filament\Pages\Workspace;
+use App\Filament\Resources\RoleResource;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
 use Filament\Facades\Filament;
 use Filament\Http\Middleware\Authenticate;
@@ -33,7 +35,7 @@ class PortalPanelsProvider extends ServiceProvider
         $panel = Panel::make()
             ->id($role)
             ->path($path)
-            ->login()
+            ->login(PortalLogin::class)
             ->brandName('Educa IA')
             ->colors(['primary' => Color::Teal])
             ->pages([Workspace::class])
@@ -51,7 +53,7 @@ class PortalPanelsProvider extends ServiceProvider
             ->authMiddleware([Authenticate::class]);
 
         if ($role === 'superuser') {
-            $panel->default()->plugin(FilamentShieldPlugin::make());
+            $panel->default()->resources([RoleResource::class])->plugin(FilamentShieldPlugin::make());
         }
 
         return $panel;

@@ -2,16 +2,23 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\PortalLogin;
+use App\Filament\Resources\RoleResource\Pages\EditRole;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Mockery;
 use Resend\Client;
 use Resend\Contracts\Transporter;
 use Resend\ValueObjects\Transporter\BaseUri;
 use Resend\ValueObjects\Transporter\Headers;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class ExamFlowTest extends TestCase
@@ -91,18 +98,52 @@ class ExamFlowTest extends TestCase
             'institution' => 'Colegio Central',
             'name' => 'Representante',
             'email' => 'representative@example.test',
-            'password' => 'initial-password',
-            'password_confirmation' => 'initial-password',
         ];
+        config([
+            'services.resend.key' => 'test-resend-key',
+            'services.resend.from' => 'Educa IA <exams@example.test>',
+        ]);
+        $links = [];
+        $transport = Mockery::mock(Transporter::class);
+        $transport->shouldReceive('request')->twice()->andReturnUsing(function ($payload) use (&$links) {
+            $request = $payload->toRequest(BaseUri::from('api.resend.com'), new Headers([]));
+            $data = json_decode((string) $request->getBody(), true);
+            $this->assertSame(['representative@example.test'], $data['to']);
+            $links[] = trim(substr($data['text'], strrpos($data['text'], "\n")));
+
+            return ['id' => 'test-email'];
+        });
+        $this->instance(Client::class, new Client($transport));
+
         $this->actingAs($admin)->get(route('dashboard'))->assertRedirect('/admin');
         $this->get('/admin')->assertOk();
         $this->get('/docente')->assertForbidden();
         $this->get('/admin/shield/roles')->assertOk();
-        $this->get('/admin/shield/roles/create')->assertForbidden();
+        $teacherRole = Role::findByName('teacher');
+        $adminRole = Role::findByName('superuser');
+        $this->get('/admin/shield/roles/'.$teacherRole->id.'/edit')->assertOk()->assertSee('Crear evaluaciones');
+        $this->get('/admin/shield/roles/'.$adminRole->id.'/edit')->assertForbidden();
         $this->post(route('institutions.store'), $data)->assertRedirect();
 
         $representative = User::query()->where('email', $data['email'])->sole();
         $this->assertSame('representative', $representative->role);
+        $this->assertTrue($representative->pending_activation);
+        $this->assertFalse($representative->mayUseWorkspace('representative'));
+        $this->post(route('representatives.resend', $representative))->assertRedirect()->assertSessionHas('notice', 'Invitación reenviada.');
+        $this->assertCount(2, $links);
+        Auth::logout();
+        $this->flushSession();
+        $this->get($links[0])->assertGone();
+        $this->get($links[1])->assertOk()->assertSee('Activa tu cuenta de representante');
+        $this->post($links[1], ['password' => 'own-long-password', 'password_confirmation' => 'own-long-password'])
+            ->assertRedirect('/admin/login');
+        $this->get($links[1])->assertGone();
+        $representative->refresh();
+        $this->assertFalse($representative->pending_activation);
+        $this->assertTrue(Hash::check('own-long-password', $representative->password));
+        Livewire::test(PortalLogin::class)
+            ->fillForm(['email' => $representative->email, 'password' => 'own-long-password'])
+            ->call('authenticate')->assertRedirect(route('dashboard'));
         $this->flushSession();
         $this->actingAs($representative)->get(route('dashboard'))->assertRedirect('/representante');
         $this->get('/representante')->assertSee('Colegio Central');
@@ -110,6 +151,7 @@ class ExamFlowTest extends TestCase
         $this->post(route('institutions.store'), $data)->assertForbidden();
         $this->post(route('teachers.store'), [
             ...$data, 'email' => 'teacher@example.test', 'institution_id' => 9000, 'role' => 'superuser',
+            'password' => 'teacher-password', 'password_confirmation' => 'teacher-password',
         ])->assertRedirect();
 
         $teacher = User::query()->where('email', 'teacher@example.test')->sole();
@@ -121,6 +163,24 @@ class ExamFlowTest extends TestCase
         $this->post(route('teachers.store'), $data)->assertForbidden();
     }
 
+    public function test_superuser_can_restrict_teacher_actions_from_shield(): void
+    {
+        [$teacher] = $this->fixtures();
+        $admin = User::factory()->create(['role' => 'superuser']);
+        $admin->assignRole('superuser');
+        $role = Role::findByName('teacher');
+
+        $this->actingAs($admin)->get('/admin/shield/roles/'.$role->id.'/edit')->assertOk();
+        Livewire::test(EditRole::class, ['record' => $role->id])
+            ->fillForm(['permissions' => ['workspace.teacher']])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertEquals(['workspace.teacher'], $role->permissions()->pluck('name')->all());
+        $this->flushSession();
+        $this->actingAs($teacher)->post(route('exams.store'))->assertForbidden();
+    }
+
     public function test_teacher_can_send_a_student_invitation_with_resend(): void
     {
         [$teacher, $student, $exam] = $this->fixtures();
@@ -128,7 +188,7 @@ class ExamFlowTest extends TestCase
             'services.resend.key' => 'test-resend-key',
             'services.resend.from' => 'Educa IA <exams@example.test>',
         ]);
-        $transport = \Mockery::mock(Transporter::class);
+        $transport = Mockery::mock(Transporter::class);
         $transport->shouldReceive('request')->once()->withArgs(function ($payload) {
             $request = $payload->toRequest(
                 BaseUri::from('api.resend.com'),

@@ -16,23 +16,6 @@ use stdClass;
 
 class TeacherController extends Controller
 {
-    public function loginForm(): View
-    {
-        return view('login');
-    }
-
-    public function login(Request $request): RedirectResponse
-    {
-        $request->merge(['email' => Str::lower($request->string('email')->trim()->toString())]);
-        $credentials = $request->validate(['email' => 'required|email', 'password' => 'required|string']);
-        if (! Auth::attempt($credentials)) {
-            return back()->withErrors(['email' => 'Credenciales incorrectas.'])->onlyInput('email');
-        }
-        $request->session()->regenerate();
-
-        return redirect()->intended(route('dashboard'));
-    }
-
     public function logout(Request $request): RedirectResponse
     {
         Auth::logout();

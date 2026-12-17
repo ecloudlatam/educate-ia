@@ -24,7 +24,10 @@ class RolePolicy
 
     public function update(User $user, Role $role): bool
     {
-        return false;
+        return $user->mayUseWorkspace('superuser')
+            && $user->can('update_role')
+            && $role->guard_name === 'web'
+            && in_array($role->name, ['representative', 'teacher'], true);
     }
 
     public function delete(User $user, Role $role): bool
