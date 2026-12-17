@@ -214,6 +214,36 @@ class ExamController extends Controller
         return response()->json(['warning' => 'camera_off', ...$summary]);
     }
 
+    public function infraction(Request $request, string $token, ProctoringTracker $tracker): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        abort_if($attempt->finished_at || $attempt->suspended_at, 409);
+        $kind = $request->validate([
+            'kind' => 'required|string|in:tab_switch,window_blur',
+        ])['kind'];
+
+        $key = 'infraction.'.$attempt->id;
+        $last = $request->session()->get($key, []);
+        $recent = now()->timestamp - ($last['at'] ?? 0) <= 6;
+
+        if ($recent) {
+            return response()->json([
+                'warning' => $last['kind'] ?? $kind,
+                'recorded' => false,
+                ...$tracker->summary($attempt),
+            ]);
+        }
+
+        $summary = $tracker->record($attempt, $kind);
+        $request->session()->put($key, ['kind' => $kind, 'at' => now()->timestamp]);
+
+        return response()->json([
+            'warning' => $kind,
+            'recorded' => true,
+            ...$summary,
+        ]);
+    }
+
     public function presence(Request $request, string $token, ProctoringTracker $tracker): JsonResponse
     {
         $attempt = $this->attempt($request, $token);
@@ -224,8 +254,10 @@ class ExamController extends Controller
         $people = (int) ($result['people'] ?? 0);
         $detections = is_array($result['detections'] ?? null) ? $result['detections'] : [];
         $prohibited = is_array($result['prohibited'] ?? null) ? $result['prohibited'] : [];
-        $allowedProhibited = ['cell_phone', 'book', 'laptop'];
-        $prohibitedKind = collect($prohibited)->first(fn ($item) => in_array($item, $allowedProhibited, true));
+        $immediateProhibited = ['cell_phone', 'book', 'laptop'];
+        $accessoryProhibited = ['cap', 'sunglasses', 'headphones'];
+        $immediateKind = collect($prohibited)->first(fn ($item) => in_array($item, $immediateProhibited, true));
+        $accessoryKind = collect($prohibited)->first(fn ($item) => in_array($item, $accessoryProhibited, true));
         $kind = match (true) {
             $people === 0 => 'out_of_frame',
             $people > 1 => 'multiple_people',
@@ -245,9 +277,9 @@ class ExamController extends Controller
         $movement = ($recent && $center && ($previous['center'] ?? null)
             && hypot($center[0] - $previous['center'][0], $center[1] - $previous['center'][1]) > 0.25)
             || ($tooFar && ($previous['too_far'] ?? false) && $recent);
-        $repeated = $kind && ($previous['kind'] ?? null) === $kind
-            && now()->timestamp - ($previous['at'] ?? 0) <= 8;
-        $alert = $prohibitedKind ?: ($movement ? 'movement' : ($repeated ? $kind : null));
+        $repeated = $kind && ($previous['kind'] ?? null) === $kind && $recent;
+        $repeatedAccessory = $accessoryKind && ($previous['accessory'] ?? null) === $accessoryKind && $recent;
+        $alert = $immediateKind ?: ($repeatedAccessory ? $accessoryKind : ($movement ? 'movement' : ($repeated ? $kind : null)));
 
         if ($alert && (! $recent || ($previous['logged'] ?? null) !== $alert)) {
             $summary = $tracker->record($attempt, $alert);
@@ -256,6 +288,7 @@ class ExamController extends Controller
         }
         $request->session()->put($key, [
             'kind' => $kind,
+            'accessory' => $accessoryKind,
             'at' => now()->timestamp,
             'logged' => $alert,
             'center' => $center,

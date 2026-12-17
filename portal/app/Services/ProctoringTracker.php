@@ -18,6 +18,11 @@ class ProctoringTracker
         'cell_phone' => 'Teléfono detectado en cámara',
         'book' => 'Libro o apuntes detectados en cámara',
         'laptop' => 'Dispositivo adicional detectado en cámara',
+        'cap' => 'Gorra o sombrero detectado en cámara',
+        'sunglasses' => 'Gafas oscuras detectadas en cámara',
+        'headphones' => 'Auriculares detectados en cámara',
+        'tab_switch' => 'Cambio de pestaña durante la evaluación',
+        'window_blur' => 'Salida de ventana durante la evaluación',
     ];
 
     public function maxStrikes(): int

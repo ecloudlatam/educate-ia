@@ -104,7 +104,7 @@
                 <ul>
                     <li>Permanece solo en un lugar tranquilo, bien iluminado y siempre centrado frente a la cámara.</li>
                     <li>Tienes 60 segundos por pregunta. Responde con claridad y confirma cuando el evaluador te lo pida.</li>
-                    <li>No utilices teléfonos, libros, apuntes ni pantallas adicionales. Si aparecen en cámara, si sales del encuadre, aparece otra persona o se apaga la cámara, se registra una advertencia. A la <strong>{{ $maxStrikes }}.ª advertencia</strong> el examen se suspende automáticamente.</li>
+                    <li>No utilices teléfonos, libros, gorra, gafas oscuras ni auriculares, y no cambies de pestaña ni de ventana. Al acumular <strong>{{ $maxStrikes }} advertencias</strong> el examen se suspende automáticamente.</li>
                 </ul>
             </div>
         </div>

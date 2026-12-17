@@ -2,6 +2,7 @@ import hmac
 import io
 import os
 from functools import lru_cache
+from pathlib import Path
 from threading import Lock
 
 import boto3
@@ -65,19 +66,41 @@ def verify(session_id: str = Form(), reference: bytes = File()):
         raise HTTPException(502, "Rekognition no pudo verificar la identidad") from exc
 
 
-@lru_cache(maxsize=1)
-def detector():
-    from ultralytics import YOLO
+WORLD_CLASSES = {
+    0: ("person", "Persona", 0.50, False),
+    1: ("cell_phone", "Teléfono", 0.38, True),
+    2: ("book", "Libro / apuntes", 0.50, True),
+    3: ("laptop", "Laptop adicional", 0.58, True),
+    4: ("cap", "Gorra", 0.48, True),
+    5: ("cap", "Gorra / sombrero", 0.52, True),
+    6: ("sunglasses", "Gafas oscuras", 0.48, True),
+    7: ("headphones", "Auriculares", 0.48, True),
+    8: ("headphones", "Auriculares", 0.45, True),
+}
 
-    return YOLO(os.getenv("YOLO_WEIGHTS", "yolo11n.pt"))
-
-
-TRACKED_CLASSES = {
+COCO_CLASSES = {
     0: ("person", "Persona", 0.55, False),
     67: ("cell_phone", "Teléfono", 0.40, True),
     73: ("book", "Libro / apuntes", 0.52, True),
     63: ("laptop", "Laptop adicional", 0.60, True),
 }
+
+
+@lru_cache(maxsize=1)
+def detector():
+    from ultralytics import YOLO
+
+    configured = os.getenv("YOLO_WEIGHTS")
+    if configured:
+        weights_path = configured
+        is_world = "world" in Path(configured).name.lower()
+    elif Path("proctoring-world.pt").exists():
+        weights_path = "proctoring-world.pt"
+        is_world = True
+    else:
+        weights_path = "yolo11n.pt"
+        is_world = False
+    return YOLO(weights_path), (WORLD_CLASSES if is_world else COCO_CLASSES)
 
 
 @app.post("/presence", dependencies=[Depends(authenticate)])
@@ -91,10 +114,11 @@ def presence(frame: bytes = File()):
         image = image.convert("RGB")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422) from exc
+    model, tracked_classes = detector()
     with inference_lock:
-        result = detector().predict(
+        result = model.predict(
             image,
-            classes=list(TRACKED_CLASSES.keys()),
+            classes=list(tracked_classes.keys()),
             conf=0.38,
             imgsz=416,
             verbose=False,
@@ -104,7 +128,7 @@ def presence(frame: bytes = File()):
     prohibited = []
     for box in result.boxes:
         cls_id = int(box.cls[0])
-        meta = TRACKED_CLASSES.get(cls_id)
+        meta = tracked_classes.get(cls_id)
         if not meta:
             continue
         kind, label, min_conf, is_prohibited = meta
@@ -112,7 +136,7 @@ def presence(frame: bytes = File()):
         if conf < min_conf:
             continue
         x1, y1, x2, y2 = box.xyxyn[0].tolist()
-        if cls_id == 0:
+        if kind == "person":
             people_centers.append(box.xywhn[0, :2].tolist())
         if is_prohibited and kind not in prohibited:
             prohibited.append(kind)

@@ -35,6 +35,26 @@ const WARNING_DETAILS = {
         short: 'Dispositivo adicional detectado',
         message: 'Se detectó otra laptop o pantalla en cámara. Usa únicamente el dispositivo de la evaluación.',
     },
+    cap: {
+        short: 'Gorra o sombrero detectado',
+        message: 'No se permite usar gorra ni sombrero durante la evaluación. Retírala para continuar.',
+    },
+    sunglasses: {
+        short: 'Gafas oscuras detectadas',
+        message: 'No se permite usar gafas oscuras durante la evaluación. Retíralas para mantener visible tu mirada.',
+    },
+    headphones: {
+        short: 'Auriculares detectados',
+        message: 'No se permite usar auriculares ni audífonos durante la evaluación. Retíralos de inmediato.',
+    },
+    tab_switch: {
+        short: 'Cambio de pestaña detectado',
+        message: 'Saliste de la pestaña de la evaluación. Permanece siempre en esta pantalla.',
+    },
+    window_blur: {
+        short: 'Salida de ventana detectada',
+        message: 'Cambiaste de ventana o saliste del foco de la evaluación. Mantén esta ventana activa en todo momento.',
+    },
 };
 
 export function mountExam() {
@@ -76,6 +96,10 @@ export function mountExam() {
     let latestDetections = [];
     let latestPeople = null;
     let latestWarning = '';
+    let focusArmed = false;
+    let awaitingPermission = false;
+    let lastFocusReport = 0;
+    let blurTimer;
     const stage = voiceStage(exam, () => call?.session());
 
     if (suspended) {
@@ -324,9 +348,9 @@ export function mountExam() {
         }
         if (cameraStateOverlay) cameraStateOverlay.hidden = true;
 
-        if (['cell_phone', 'book', 'laptop'].includes(kind)) {
+        if (['cell_phone', 'book', 'laptop', 'cap', 'sunglasses', 'headphones'].includes(kind)) {
             cameraCard.dataset.detection = 'danger';
-            if (detectionText) detectionText.textContent = WARNING_DETAILS[kind]?.short || 'Objeto prohibido';
+            if (detectionText) detectionText.textContent = WARNING_DETAILS[kind]?.short || 'Elemento prohibido';
             if (peoplePill) peoplePill.textContent = 'Elemento no permitido';
         } else if (kind === 'multiple_people' || (people !== null && people > 1)) {
             cameraCard.dataset.detection = 'danger';
@@ -353,6 +377,8 @@ export function mountExam() {
 
     function stopCamera() {
         completed = true;
+        focusArmed = false;
+        clearTimeout(blurTimer);
         clearTimeout(presenceTimer);
         clearInterval(countdown);
         stream?.getTracks().forEach((track) => track.stop());
@@ -361,6 +387,48 @@ export function mountExam() {
         video.classList.remove('live');
         clearOverlay();
     }
+
+    async function reportFocusInfraction(kind) {
+        if (!focusArmed || awaitingPermission || completed || suspended) return;
+        const now = Date.now();
+        if (now - lastFocusReport < 5000) return;
+        lastFocusReport = now;
+        try {
+            const res = await api('infraction', { kind });
+            if (completed || suspended) return;
+            if (res.suspended) {
+                suspendExam(res.suspensionReason || kind, res.strikes, res.maxStrikes);
+                return;
+            }
+            if (res.strikes) {
+                showTopAlert(kind, res.strikes, res.maxStrikes, false);
+                warning.textContent = WARNING_DETAILS[kind]?.message || '';
+            }
+        } catch {
+            // Keep evaluation running if focus telemetry fails transiently.
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && focusArmed && !awaitingPermission && !completed && !suspended) {
+            clearTimeout(blurTimer);
+            void reportFocusInfraction('tab_switch');
+        }
+    });
+
+    window.addEventListener('blur', () => {
+        if (!focusArmed || awaitingPermission || completed || suspended) return;
+        clearTimeout(blurTimer);
+        blurTimer = setTimeout(() => {
+            if (!document.hasFocus() && !document.hidden && focusArmed && !awaitingPermission && !completed && !suspended) {
+                void reportFocusInfraction('window_blur');
+            }
+        }, 1500);
+    });
+
+    window.addEventListener('focus', () => {
+        clearTimeout(blurTimer);
+    });
 
     function suspendExam(reason, count = maxStrikes, limit = maxStrikes) {
         suspended = true;
@@ -490,7 +558,12 @@ export function mountExam() {
             renderState(current);
             return;
         }
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+        awaitingPermission = true;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+        } finally {
+            awaitingPermission = false;
+        }
         const track = stream.getVideoTracks()[0];
         track.onended = cameraLost;
         track.onmute = () => setTimeout(() => {
@@ -498,6 +571,7 @@ export function mountExam() {
         }, 1500);
         video.srcObject = stream;
         video.classList.add('live');
+        focusArmed = true;
         stageEl.dataset.camera = 'live';
         updateCameraHud({ people: null, kind: '' });
         exam.querySelector('#intro').hidden = true;
@@ -598,6 +672,7 @@ export function mountExam() {
         next.disabled = true;
         stage.set('connecting', state.position + 1);
         message('Conectando con el evaluador…');
+        awaitingPermission = true;
         try {
             const credentials = await prepareVoice(() => api('voice', {}), message, () => completed || suspended);
             if (!stream?.active || suspended) throw new Error('Reactiva la cámara.');
@@ -616,6 +691,7 @@ export function mountExam() {
             });
             await call.open(state, credentials);
         } catch (error) { await interrupted(error); }
+        finally { awaitingPermission = false; }
     };
 
     window.addEventListener('pagehide', () => {

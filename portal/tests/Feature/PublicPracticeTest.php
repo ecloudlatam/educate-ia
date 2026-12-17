@@ -144,6 +144,24 @@ class PublicPracticeTest extends TestCase
                         ['kind' => 'person', 'label' => 'Persona', 'confidence' => 0.92, 'box' => [0.2, 0.1, 0.75, 0.9], 'prohibited' => false],
                         ['kind' => 'cell_phone', 'label' => 'Teléfono', 'confidence' => 0.88, 'box' => [0.55, 0.45, 0.78, 0.85], 'prohibited' => true],
                     ],
+                ])
+                ->push([
+                    'people' => 1,
+                    'center' => [.5, .5],
+                    'prohibited' => ['cap'],
+                    'detections' => [
+                        ['kind' => 'person', 'label' => 'Persona', 'confidence' => 0.92, 'box' => [0.2, 0.1, 0.75, 0.9], 'prohibited' => false],
+                        ['kind' => 'cap', 'label' => 'Gorra', 'confidence' => 0.82, 'box' => [0.3, 0.05, 0.65, 0.25], 'prohibited' => true],
+                    ],
+                ])
+                ->push([
+                    'people' => 1,
+                    'center' => [.5, .5],
+                    'prohibited' => ['cap'],
+                    'detections' => [
+                        ['kind' => 'person', 'label' => 'Persona', 'confidence' => 0.92, 'box' => [0.2, 0.1, 0.75, 0.9], 'prohibited' => false],
+                        ['kind' => 'cap', 'label' => 'Gorra', 'confidence' => 0.85, 'box' => [0.3, 0.05, 0.65, 0.25], 'prohibited' => true],
+                    ],
                 ]),
         ]);
         $this->get($url)->assertOk()
@@ -204,6 +222,24 @@ class PublicPracticeTest extends TestCase
             ->assertJsonPath('prohibited.0', 'cell_phone')
             ->assertJsonPath('strikes', 1)
             ->assertJsonPath('suspended', false);
+
+        // Accessory requires two consecutive frames to avoid flicker
+        $this->postJson($otherBase.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', null)
+            ->assertJsonPath('strikes', 1);
+        $this->postJson($otherBase.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', 'cap')
+            ->assertJsonPath('strikes', 2)
+            ->assertJsonPath('suspended', false);
+
+        // Tab switch triggers strike 3 and automatic suspension
+        $this->postJson($otherBase.'/infraction', ['kind' => 'tab_switch'])
+            ->assertOk()
+            ->assertJsonPath('warning', 'tab_switch')
+            ->assertJsonPath('strikes', 3)
+            ->assertJsonPath('suspended', true);
     }
 
     public function test_one_call_confirmation_expiry_and_private_results(): void
