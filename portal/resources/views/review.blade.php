@@ -1,11 +1,15 @@
 @extends('layout')
 @section('content')
-<a href="{{ route('dashboard') }}">Volver al panel</a>
+@php($tz = 'America/Guayaquil')
+<header style="margin-bottom:.75rem;flex-wrap:wrap">
+    <a href="{{ route('dashboard') }}">← Volver al panel</a>
+    <x-filament::button tag="a" icon="heroicon-o-arrow-down-tray" :href="route('attempts.pdf', $attempt->id)">Descargar informe PDF</x-filament::button>
+</header>
 <h1>{{ $attempt->title }}</h1>
 <p>{{ $attempt->name }}@if(!empty($attempt->participant_id)) · Cédula {{ $attempt->participant_id }}@endif</p>
 @if(!empty($attempt->suspended_at))
 <div role="alert" style="padding:1rem 1.25rem;background:#fef2f2;border:1px solid #fecaca;border-radius:12px;color:#991b1b;margin:1rem 0">
-    <strong>Evaluación suspendida automáticamente</strong> · {{ date('d/m/Y H:i:s', $attempt->suspended_at) }}
+    <strong>Evaluación suspendida automáticamente</strong> · {{ now()->setTimestamp($attempt->suspended_at)->timezone($tz)->format('d/m/Y H:i:s') }} (Ecuador)
     ({{ \App\Services\ProctoringTracker::LABELS[$attempt->suspension_reason] ?? 'Infracción de supervisión' }})
 </div>
 @endif
@@ -21,7 +25,7 @@
         @if(filled($expected[$answer->position]??null) && $expected[$answer->position]!=='-')
             <p><strong>Respuesta esperada</strong> · {{ $expected[$answer->position] }}</p>
         @endif
-        <p><strong>Respuesta oral</strong> · {{ match($answer->closed_by){'confirmed'=>'Confirmada','timeout'=>'Tiempo agotado',default=>'Turno registrado'} }}</p>
+        <p><strong>Respuesta oral</strong> · {{ match($answer->closed_by){'confirmed'=>'Confirmada','timeout'=>'Tiempo agotado','suspended'=>'Interrumpida por suspensión',default=>'Turno registrado'} }}</p>
         <pre>{{ $answer->transcript === '' ? 'Sin respuesta transcrita.' : ($answer->transcript ?? 'Transcripción pendiente.') }}</pre>
     @endforeach
     @if ($attempt->finished_at)
@@ -31,7 +35,7 @@
 <x-filament::section>
     <x-slot name="heading">Avisos de cámara ({{ count($warnings) }})</x-slot>
     <ul>@forelse ($warnings as $warning)
-        <li>{{ date('H:i:s', $warning->observed_at) }} · @if(!empty($warning->strike))Aviso {{ $warning->strike }} · @endif{{ \App\Services\ProctoringTracker::LABELS[$warning->kind] ?? $warning->kind }}</li>
+        <li>{{ now()->setTimestamp($warning->observed_at)->timezone($tz)->format('H:i:s') }} (Ecuador) · @if(!empty($warning->strike))Aviso {{ $warning->strike }} · @endif{{ \App\Services\ProctoringTracker::LABELS[$warning->kind] ?? $warning->kind }}</li>
     @empty <li>Sin avisos registrados.</li> @endforelse</ul>
 </x-filament::section>
 @if ($attempt->finished_at)

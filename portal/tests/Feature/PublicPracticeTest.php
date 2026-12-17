@@ -273,7 +273,14 @@ class PublicPracticeTest extends TestCase
         $this->assertDatabaseHas('answers', ['position' => 0, 'closed_by' => 'confirmed', 'transcript' => 'Primera']);
         $this->assertDatabaseHas('answers', ['position' => 1, 'closed_by' => 'timeout', 'transcript' => 'Segunda']);
         $this->assertDatabaseHas('attempts', ['suggested_grade' => 83, 'grade' => null]);
-        $this->actingAs($teacher)->get(route('attempts.review', DB::table('attempts')->sole()->id))->assertOk()->assertSee('Clave privada')->assertSee('83/100');
+        $attemptId = DB::table('attempts')->sole()->id;
+        $this->actingAs($teacher)->get(route('attempts.review', $attemptId))->assertOk()->assertSee('Clave privada')->assertSee('83/100')->assertSee('Descargar informe PDF');
+        $pdf = $this->actingAs($teacher)->get(route('attempts.pdf', $attemptId))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $pdf->getContent());
+        $otherTeacher = $this->member($this->institution());
+        $this->actingAs($otherTeacher)->get(route('attempts.pdf', $attemptId))->assertNotFound();
         Http::assertSentCount(3);
     }
 

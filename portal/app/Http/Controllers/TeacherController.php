@@ -4,9 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Filament\Pages\Workspace;
 use App\Services\OralResults;
+use App\Services\ProctoringTracker;
+use Dompdf\Dompdf;
+use Dompdf\Options;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -138,10 +142,21 @@ class TeacherController extends Controller
     private function ownedAttempt(Request $request, int $attempt): stdClass
     {
         $record = DB::table('attempts')->join('exams', 'attempts.exam_id', '=', 'exams.id')
+            ->join('institutions', 'exams.institution_id', '=', 'institutions.id')
             ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
             ->where('exams.institution_id', $this->tenant($request))->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id))
             ->where('attempts.id', $attempt)
-            ->first(['attempts.*', 'exams.rubric', 'exams.expected', 'exams.questions', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]);
+            ->first([
+                'attempts.*',
+                'exams.rubric',
+                'exams.expected',
+                'exams.questions',
+                'exams.scenario',
+                'exams.title',
+                'institutions.name as institution_name',
+                'students.email as student_email',
+                DB::raw('coalesce(attempts.participant,students.name) as name'),
+            ]);
         abort_unless($record, 404);
 
         return $record;
@@ -153,6 +168,41 @@ class TeacherController extends Controller
             'attempt' => $this->ownedAttempt($request, $attempt),
             'answers' => DB::table('answers')->where('attempt_id', $attempt)->orderBy('position')->get(),
             'warnings' => DB::table('camera_warnings')->where('attempt_id', $attempt)->orderBy('observed_at')->get(),
+        ]);
+    }
+
+    public function pdf(Request $request, int $attempt, ProctoringTracker $tracker): Response
+    {
+        $record = $this->ownedAttempt($request, $attempt);
+        $answers = DB::table('answers')->where('attempt_id', $attempt)->orderBy('position')->get();
+        $warnings = DB::table('camera_warnings')->where('attempt_id', $attempt)->orderBy('observed_at')->get();
+
+        $html = view('reports.attempt-pdf', [
+            'attempt' => $record,
+            'answers' => $answers,
+            'warnings' => $warnings,
+            'maxStrikes' => $tracker->maxStrikes(),
+            'generatedAt' => now()->timezone('America/Guayaquil'),
+        ])->render();
+
+        $options = new Options;
+        $options->set('defaultFont', 'DejaVu Sans');
+        $options->set('isHtml5ParserEnabled', true);
+        $options->set('isRemoteEnabled', false);
+
+        $dompdf = new Dompdf($options);
+        $dompdf->loadHtml($html, 'UTF-8');
+        $dompdf->setPaper('A4', 'portrait');
+        $dompdf->render();
+
+        $slugTitle = Str::slug($record->title) ?: 'evaluacion';
+        $slugName = Str::slug($record->name) ?: 'participante';
+        $filename = "informe-{$slugTitle}-{$slugName}-{$record->id}.pdf";
+
+        return response($dompdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'no-store',
         ]);
     }
 
