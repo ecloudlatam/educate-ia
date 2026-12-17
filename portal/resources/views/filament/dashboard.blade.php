@@ -31,8 +31,8 @@
     <x-slot name="heading">Intentos</x-slot>
     <ul>
     @forelse ($attempts as $attempt)
-        <li><x-filament::link :href="route('attempts.review', $attempt->id)">{{ $attempt->title }} · {{ $attempt->name }}</x-filament::link>
-            ({{ $attempt->finished_at ? 'finalizado' : 'pendiente' }})</li>
+        <li><x-filament::link :href="route('attempts.review', $attempt->id)">{{ $attempt->title }} · {{ $attempt->name }}@if(!empty($attempt->participant_id)) ({{ $attempt->participant_id }})@endif</x-filament::link>
+            ({{ !empty($attempt->suspended_at) ? 'suspendido' : ($attempt->finished_at ? 'finalizado' : 'pendiente') }})</li>
     @empty <li>Aún no hay intentos.</li>
     @endforelse
     </ul>

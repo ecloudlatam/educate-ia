@@ -7,7 +7,7 @@ const phases = {
 export function voiceStage(root, getSession) {
     const stage = root.querySelector('.voice-stage');
     const find = name => stage.querySelector('.voice-' + name);
-    const canvas = stage.querySelector('canvas');
+    const canvas = stage.querySelector('.voice-dial canvas');
     const ctx = canvas.getContext('2d');
     const steps = [...find('steps').children];
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');

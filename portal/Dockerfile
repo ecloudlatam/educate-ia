@@ -7,7 +7,7 @@ COPY ${SERVICE_ROOT}/ .
 RUN mkdir -p storage/framework/views && npm run build
 
 FROM dunglas/frankenphp:1-php8.4-bookworm
-RUN install-php-extensions pdo_pgsql pdo_sqlite mbstring intl zip opcache
+RUN install-php-extensions pdo_pgsql pdo_sqlite mbstring intl zip opcache redis
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 ARG SERVICE_ROOT=.

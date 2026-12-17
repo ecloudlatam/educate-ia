@@ -123,20 +123,71 @@ class PublicPracticeTest extends TestCase
         Livewire::test(Links::class)->callAction('revoke', [], ['id' => DB::table('practice_links')->sole()->id])->assertSee('Revocado');
     }
 
-    public function test_camera_warnings_only(): void
+    public function test_camera_warnings_suspend_after_three_strikes_and_block_reentry(): void
     {
         $teacher = $this->member($this->institution());
         $url = (new Practices($teacher))->publish($this->exam($teacher), 24);
         config(['exam.ecuador_key' => 'test', 'exam.internal_token' => 'test']);
-        Http::fake(['api.ecuadorapi.com/*' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Participante demo']]), '*/presence' => Http::sequence()
-            ->push(['people' => 1, 'center' => [.5, .5]])->push(['people' => 1, 'center' => [.8, .5]])->push(['people' => 0])->push(['people' => 0])]);
+        Http::fake([
+            'api.ecuadorapi.com/api/v1/cedulas/0100000000/nombres' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Participante demo']]),
+            'api.ecuadorapi.com/api/v1/cedulas/0200000000/nombres' => Http::response(['data' => ['id' => '0200000000', 'full_name' => 'Otro participante']]),
+            '*/presence' => Http::sequence()
+                ->push(['people' => 1, 'center' => [.5, .5], 'detections' => [['label' => 'Persona', 'confidence' => 0.94, 'box' => [0.25, 0.1, 0.75, 0.9]]]])
+                ->push(['people' => 1, 'center' => [.8, .5], 'detections' => [['label' => 'Persona', 'confidence' => 0.91, 'box' => [0.55, 0.1, 0.95, 0.9]]]])
+                ->push(['people' => 0, 'detections' => []])
+                ->push(['people' => 0, 'detections' => []]),
+        ]);
+        $this->get($url)->assertOk()
+            ->assertSee('Condiciones de la evaluación')
+            ->assertSee('Acepto los términos, condiciones y reglas de supervisión')
+            ->assertDontSee('EcuadorAPI');
+
         $base = $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->headers->get('Location');
-        foreach ([null, 'movement', null, 'out_of_frame'] as $warning) {
-            $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])->assertOk()->assertJsonPath('warning', $warning);
-        }
-        $this->postJson($base.'/camera-off')->assertOk();
+        $attempt = DB::table('attempts')->sole();
+        $this->assertSame('0100000000', $attempt->participant_id);
+
+        $first = $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', null)
+            ->assertJsonPath('people', 1)
+            ->assertJsonPath('detections.0.label', 'Persona')
+            ->assertJsonPath('strikes', 0)
+            ->assertJsonPath('suspended', false);
+
+        $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', 'movement')
+            ->assertJsonPath('strikes', 1)
+            ->assertJsonPath('suspended', false);
+
+        $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', null)
+            ->assertJsonPath('strikes', 1)
+            ->assertJsonPath('suspended', false);
+
+        $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])
+            ->assertOk()
+            ->assertJsonPath('warning', 'out_of_frame')
+            ->assertJsonPath('strikes', 2)
+            ->assertJsonPath('suspended', false);
+
+        $this->postJson($base.'/camera-off')
+            ->assertOk()
+            ->assertJsonPath('warning', 'camera_off')
+            ->assertJsonPath('strikes', 3)
+            ->assertJsonPath('suspended', true);
+
         $this->assertDatabaseCount('camera_warnings', 3);
-        $this->getJson($base.'/state')->assertOk()->assertJsonPath('finished', false);
+        $this->getJson($base.'/state')
+            ->assertOk()
+            ->assertJsonPath('finished', true)
+            ->assertJsonPath('suspended', true)
+            ->assertJsonPath('strikes', 3);
+
+        // Same cédula cannot re-enter the suspended link, while another cédula can
+        $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->assertSessionHasErrors('cedula');
+        $this->post($url, ['cedula' => '0200000000', 'consent' => '1'])->assertRedirect();
     }
 
     public function test_one_call_confirmation_expiry_and_private_results(): void

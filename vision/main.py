@@ -87,4 +87,13 @@ def presence(frame: bytes = File()):
         result = detector().predict(image, classes=[0], conf=0.55, imgsz=416, verbose=False)[0]
     count = len(result.boxes)
     center = result.boxes.xywhn[0, :2].tolist() if count == 1 else None
-    return {"people": count, "center": center}
+    detections = []
+    for box in result.boxes:
+        x1, y1, x2, y2 = box.xyxyn[0].tolist()
+        cls_id = int(box.cls[0])
+        detections.append({
+            "label": "Persona" if cls_id == 0 else str(result.names.get(cls_id, cls_id)),
+            "confidence": round(float(box.conf[0]), 2),
+            "box": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
+        })
+    return {"people": count, "center": center, "detections": detections}

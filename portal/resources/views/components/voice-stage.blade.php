@@ -1,5 +1,10 @@
 @props(['total'])
-<div class="voice-stage" data-total="{{ $total }}" data-phase="ready" wire:ignore>
+<div {{ $attributes->merge(['class' => 'voice-stage'.(isset($camera) ? ' voice-stage--camera' : '')]) }} data-total="{{ $total }}" data-phase="ready" wire:ignore>
+    @isset($camera)
+        <div class="voice-camera-column">
+            {{ $camera }}
+        </div>
+    @endisset
     <div class="voice-dial">
         <canvas width="600" height="600" aria-hidden="true"></canvas>
         <svg viewBox="0 0 300 300" aria-hidden="true">

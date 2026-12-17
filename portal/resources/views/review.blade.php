@@ -2,7 +2,13 @@
 @section('content')
 <a href="{{ route('dashboard') }}">Volver al panel</a>
 <h1>{{ $attempt->title }}</h1>
-<p>{{ $attempt->name }}</p>
+<p>{{ $attempt->name }}@if(!empty($attempt->participant_id)) · Cédula {{ $attempt->participant_id }}@endif</p>
+@if(!empty($attempt->suspended_at))
+<div role="alert" style="padding:1rem 1.25rem;background:#fef2f2;border:1px solid #fecaca;border-radius:12px;color:#991b1b;margin:1rem 0">
+    <strong>Evaluación suspendida automáticamente</strong> · {{ date('d/m/Y H:i:s', $attempt->suspended_at) }}
+    ({{ match($attempt->suspension_reason){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición o alejamiento','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }})
+</div>
+@endif
 <x-filament::section>
     <x-slot name="heading">Rúbrica</x-slot><pre>{{ $attempt->rubric }}</pre>
 </x-filament::section>
@@ -23,9 +29,9 @@
     @endif
 </x-filament::section>
 <x-filament::section>
-    <x-slot name="heading">Avisos de cámara</x-slot>
+    <x-slot name="heading">Avisos de cámara ({{ count($warnings) }})</x-slot>
     <ul>@forelse ($warnings as $warning)
-        <li>{{ date('H:i:s', $warning->observed_at) }} · {{ match($warning->kind){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }}</li>
+        <li>{{ date('H:i:s', $warning->observed_at) }} · @if(!empty($warning->strike))Aviso {{ $warning->strike }} · @endif{{ match($warning->kind){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición o alejamiento','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }}</li>
     @empty <li>Sin avisos registrados.</li> @endforelse</ul>
 </x-filament::section>
 @if ($attempt->finished_at)

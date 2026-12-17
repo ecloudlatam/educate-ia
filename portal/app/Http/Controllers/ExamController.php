@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\OralSession;
+use App\Services\ProctoringTracker;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\JsonResponse;
@@ -39,14 +40,19 @@ class ExamController extends Controller
         return $attempt;
     }
 
-    public function show(Request $request, string $token): View
+    public function show(Request $request, string $token, ProctoringTracker $tracker): View
     {
         $attempt = $this->attempt($request, $token, false);
+        $proctoring = $tracker->summary($attempt);
 
         return view('oral', [
             'exam' => DB::table('exams')->find($attempt->exam_id),
             'base' => route('oral.show', $token),
-            'verified' => (bool) ($attempt->verified_at || $attempt->practice_link_id), 'publicPractice' => (bool) $attempt->practice_link_id,
+            'verified' => (bool) ($attempt->verified_at || $attempt->practice_link_id),
+            'publicPractice' => (bool) $attempt->practice_link_id,
+            'participant' => $attempt->participant,
+            'participantId' => $attempt->participant_id,
+            'proctoring' => $proctoring,
         ]);
     }
 
@@ -86,6 +92,18 @@ class ExamController extends Controller
     {
         return DB::transaction(function () use ($attempt) {
             $attempt = DB::table('attempts')->lockForUpdate()->find($attempt->id);
+            if ($attempt->suspended_at) {
+                $tracker = app(ProctoringTracker::class);
+                $summary = $tracker->summary($attempt);
+
+                return [
+                    'finished' => true,
+                    'suspended' => true,
+                    'suspensionReason' => $attempt->suspension_reason,
+                    'strikes' => $summary['strikes'],
+                    'maxStrikes' => $summary['maxStrikes'],
+                ];
+            }
             $questions = json_decode(DB::table('exams')->find($attempt->exam_id)->questions, true);
             $answers = DB::table('answers')->where('attempt_id', $attempt->id);
             (clone $answers)->whereNull('closed_at')->where('deadline', '<=', now()->timestamp)
@@ -187,45 +205,64 @@ class ExamController extends Controller
         }, 3));
     }
 
-    public function cameraOff(Request $request, string $token): JsonResponse
+    public function cameraOff(Request $request, string $token, ProctoringTracker $tracker): JsonResponse
     {
         $attempt = $this->attempt($request, $token);
-        abort_if($attempt->finished_at, 409);
-        DB::table('camera_warnings')->insert(['attempt_id' => $attempt->id, 'kind' => 'camera_off', 'observed_at' => now()->timestamp]);
+        abort_if($attempt->finished_at || $attempt->suspended_at, 409);
+        $summary = $tracker->record($attempt, 'camera_off');
 
-        return response()->json(['warning' => 'camera_off']);
+        return response()->json(['warning' => 'camera_off', ...$summary]);
     }
 
-    public function presence(Request $request, string $token): JsonResponse
+    public function presence(Request $request, string $token, ProctoringTracker $tracker): JsonResponse
     {
         $attempt = $this->attempt($request, $token);
-        abort_if($attempt->finished_at, 409);
+        abort_if($attempt->finished_at || $attempt->suspended_at, 409);
         $request->validate(['frame' => 'required|file|mimes:jpg,jpeg|max:500']);
         $result = $this->service('vision')->attach('frame', $request->file('frame')->get(), 'frame.jpg')
             ->post('/presence')->throw()->json();
+        $people = (int) ($result['people'] ?? 0);
+        $detections = is_array($result['detections'] ?? null) ? $result['detections'] : [];
         $kind = match (true) {
-            $result['people'] === 0 => 'out_of_frame',
-            $result['people'] > 1 => 'multiple_people',
+            $people === 0 => 'out_of_frame',
+            $people > 1 => 'multiple_people',
             default => null,
         };
         $key = 'presence.'.$attempt->id;
         $previous = $request->session()->get($key, []);
         $center = $result['center'] ?? null;
         $recent = now()->timestamp - ($previous['at'] ?? 0) <= 8;
-        // Compara el centro normalizado de la persona entre muestras consecutivas.
-        $movement = $recent && $center && ($previous['center'] ?? null)
-            && hypot($center[0] - $previous['center'][0], $center[1] - $previous['center'][1]) > 0.25;
+        $tooFar = false;
+        if ($people === 1 && isset($detections[0]['box']) && count($detections[0]['box']) === 4) {
+            [$x1, $y1, $x2, $y2] = $detections[0]['box'];
+            $tooFar = ($y2 - $y1) < 0.22 && ($x2 - $x1) < 0.14;
+        }
+        // Compara el centro normalizado de la persona entre muestras consecutivas o si se alejó demasiado.
+        $movement = ($recent && $center && ($previous['center'] ?? null)
+            && hypot($center[0] - $previous['center'][0], $center[1] - $previous['center'][1]) > 0.25)
+            || ($tooFar && ($previous['too_far'] ?? false) && $recent);
         $repeated = $kind && ($previous['kind'] ?? null) === $kind
             && now()->timestamp - ($previous['at'] ?? 0) <= 8;
         $alert = $movement ? 'movement' : ($repeated ? $kind : null);
 
         if ($alert && (! $recent || ($previous['logged'] ?? null) !== $alert)) {
-            DB::table('camera_warnings')->insert([
-                'attempt_id' => $attempt->id, 'kind' => $alert, 'observed_at' => now()->timestamp,
-            ]);
+            $summary = $tracker->record($attempt, $alert);
+        } else {
+            $summary = $tracker->summary($attempt);
         }
-        $request->session()->put($key, ['kind' => $kind, 'at' => now()->timestamp, 'logged' => $alert, 'center' => $center]);
+        $request->session()->put($key, [
+            'kind' => $kind,
+            'at' => now()->timestamp,
+            'logged' => $alert,
+            'center' => $center,
+            'too_far' => $tooFar,
+        ]);
 
-        return response()->json(['warning' => $alert]);
+        return response()->json([
+            'warning' => $alert,
+            'people' => $people,
+            'detections' => $detections,
+            ...$summary,
+        ]);
     }
 }
