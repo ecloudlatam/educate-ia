@@ -281,6 +281,18 @@ class PublicPracticeTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $pdf->getContent());
         $otherTeacher = $this->member($this->institution());
         $this->actingAs($otherTeacher)->get(route('attempts.pdf', $attemptId))->assertNotFound();
+        $month = now()->timezone('America/Guayaquil')->format('Y-m');
+        $report = $this->actingAs($teacher)->get(route('attempts.report.pdf', [
+            'cedula' => '0100000000',
+            'month' => $month,
+            'exam_id' => $exam,
+            'status' => 'finished',
+        ]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $report->getContent());
+        $this->assertStringContainsString($month, (string) $report->headers->get('Content-Disposition'));
+        $this->assertStringContainsString('0100000000', (string) $report->headers->get('Content-Disposition'));
         Http::assertSentCount(3);
     }
 

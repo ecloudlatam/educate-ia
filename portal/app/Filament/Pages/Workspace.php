@@ -82,7 +82,14 @@ class Workspace extends Page
             'exams' => $user->can('exams.manage') ? $library->exams()->join('users', 'users.id', '=', 'exams.user_id')->latest('exams.id')->get(['exams.*', 'users.name']) : [],
             'attempts' => $user->can('attempts.review') ? $library->exams()->join('attempts', 'attempts.exam_id', '=', 'exams.id')
                 ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
-                ->latest('attempts.id')->get(['attempts.*', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]) : [],
+                ->latest('attempts.id')->get([
+                    'attempts.*',
+                    'exams.title',
+                    'exams.scenario',
+                    DB::raw('coalesce(attempts.participant,students.name) as name'),
+                    DB::raw('coalesce(attempts.created_at,attempts.finished_at,attempts.suspended_at,attempts.verified_at,attempts.expires_at) as effective_at'),
+                ]) : [],
+            'reportExams' => $user->can('attempts.review') ? $library->exams()->orderBy('exams.title')->get(['exams.id', 'exams.title', 'exams.scenario']) : [],
         ];
     }
 

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Filament\Pages\Workspace;
 use App\Services\OralResults;
 use App\Services\ProctoringTracker;
+use Carbon\Carbon;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Contracts\View\View;
@@ -133,7 +134,7 @@ class TeacherController extends Controller
         $token = Str::random(64);
         DB::table('attempts')->insert([
             'exam_id' => $exam, 'student_id' => $student->id, 'token_hash' => hash('sha256', $token),
-            'expires_at' => now()->addDays(2)->timestamp,
+            'created_at' => now()->timestamp, 'expires_at' => now()->addDays(2)->timestamp,
         ]);
 
         return [route('oral.show', $token), $student];
@@ -198,6 +199,120 @@ class TeacherController extends Controller
         $slugTitle = Str::slug($record->title) ?: 'evaluacion';
         $slugName = Str::slug($record->name) ?: 'participante';
         $filename = "informe-{$slugTitle}-{$slugName}-{$record->id}.pdf";
+
+        return response($dompdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function reportPdf(Request $request, ProctoringTracker $tracker): Response
+    {
+        $tenant = $this->tenant($request);
+        $filters = $request->validate([
+            'cedula' => ['nullable', 'string', 'max:32'],
+            'month' => ['nullable', 'string', 'regex:/^\d{4}-\d{2}$/'],
+            'exam_id' => ['nullable', 'integer'],
+            'status' => ['nullable', 'string', 'in:all,finished,suspended,pending'],
+        ]);
+
+        $tz = 'America/Guayaquil';
+        $cedula = trim((string) ($filters['cedula'] ?? ''));
+        $month = $filters['month'] ?? null;
+        $examId = isset($filters['exam_id']) && $filters['exam_id'] !== '' ? (int) $filters['exam_id'] : null;
+        $status = $filters['status'] ?? 'all';
+
+        $dateExpr = 'coalesce(attempts.created_at, attempts.finished_at, attempts.suspended_at, attempts.verified_at, attempts.expires_at)';
+
+        $query = DB::table('attempts')
+            ->join('exams', 'attempts.exam_id', '=', 'exams.id')
+            ->join('institutions', 'exams.institution_id', '=', 'institutions.id')
+            ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
+            ->where('exams.institution_id', $tenant)
+            ->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id));
+
+        if ($cedula !== '') {
+            $query->where('attempts.participant_id', 'like', '%'.$cedula.'%');
+        }
+        if ($examId) {
+            $query->where('attempts.exam_id', $examId);
+        }
+        if ($month) {
+            $start = Carbon::createFromFormat('Y-m', $month, $tz)->startOfMonth()->timestamp;
+            $end = Carbon::createFromFormat('Y-m', $month, $tz)->endOfMonth()->timestamp;
+            $query->whereRaw("{$dateExpr} between ? and ?", [$start, $end]);
+        }
+        if ($status === 'suspended') {
+            $query->whereNotNull('attempts.suspended_at');
+        } elseif ($status === 'finished') {
+            $query->whereNotNull('attempts.finished_at')->whereNull('attempts.suspended_at');
+        } elseif ($status === 'pending') {
+            $query->whereNull('attempts.finished_at')->whereNull('attempts.suspended_at');
+        }
+
+        $attempts = $query
+            ->orderByDesc(DB::raw($dateExpr))
+            ->orderByDesc('attempts.id')
+            ->get([
+                'attempts.*',
+                'exams.title',
+                'exams.scenario',
+                'institutions.name as institution_name',
+                'students.email as student_email',
+                DB::raw('coalesce(attempts.participant, students.name) as name'),
+                DB::raw("{$dateExpr} as effective_at"),
+            ]);
+
+        $attemptIds = $attempts->pluck('id')->all();
+        $warningsByAttempt = $attemptIds
+            ? DB::table('camera_warnings')
+                ->whereIn('attempt_id', $attemptIds)
+                ->orderBy('observed_at')
+                ->get()
+                ->groupBy('attempt_id')
+            : collect();
+
+        $institution = DB::table('institutions')->find($tenant);
+        $selectedExam = $examId
+            ? DB::table('exams')->where('institution_id', $tenant)->find($examId, ['id', 'title', 'scenario'])
+            : null;
+
+        $html = view('reports.consolidated-pdf', [
+            'institution' => $institution,
+            'attempts' => $attempts,
+            'warningsByAttempt' => $warningsByAttempt,
+            'selectedExam' => $selectedExam,
+            'filters' => [
+                'cedula' => $cedula,
+                'month' => $month,
+                'status' => $status,
+            ],
+            'maxStrikes' => $tracker->maxStrikes(),
+            'generatedAt' => now()->timezone($tz),
+        ])->render();
+
+        $options = new Options;
+        $options->set('defaultFont', 'DejaVu Sans');
+        $options->set('isHtml5ParserEnabled', true);
+        $options->set('isRemoteEnabled', false);
+
+        $dompdf = new Dompdf($options);
+        $dompdf->loadHtml($html, 'UTF-8');
+        $dompdf->setPaper('A4', 'landscape');
+        $dompdf->render();
+
+        $parts = ['reporte-evaluaciones'];
+        if ($selectedExam) {
+            $parts[] = Str::slug($selectedExam->title) ?: 'escenario';
+        }
+        if ($month) {
+            $parts[] = $month;
+        }
+        if ($cedula !== '') {
+            $parts[] = Str::slug($cedula);
+        }
+        $filename = implode('-', $parts).'.pdf';
 
         return response($dompdf->output(), 200, [
             'Content-Type' => 'application/pdf',

@@ -23,6 +23,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/exams', [TeacherController::class, 'exam'])->middleware('can:exams.manage')->name('exams.store');
     Route::post('/exams/{exam}/invite', [TeacherController::class, 'invite'])->middleware('can:exams.manage')->name('exams.invite');
     Route::post('/exams/{exam}/invite/email', [TeacherController::class, 'emailInvitation'])->middleware('throttle:10,1')->middleware('can:exams.manage')->name('exams.email');
+    Route::get('/attempts/report/pdf', [TeacherController::class, 'reportPdf'])->middleware('can:attempts.review')->name('attempts.report.pdf');
     Route::get('/attempts/{attempt}', [TeacherController::class, 'review'])->middleware('can:attempts.review')->name('attempts.review');
     Route::get('/attempts/{attempt}/pdf', [TeacherController::class, 'pdf'])->middleware('can:attempts.review')->name('attempts.pdf');
     Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware('can:attempts.review')->name('attempts.transcript');

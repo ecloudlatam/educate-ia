@@ -52,6 +52,7 @@ class PracticeController extends Controller
             'participant_id' => $id,
             'token_hash' => hash('sha256', $private),
             'browser_binding' => hash('sha256', $binding),
+            'created_at' => now()->timestamp,
             'expires_at' => now()->addHours(2)->timestamp,
         ]);
         $tracker->registerEntry(DB::table('attempts')->find($attemptId), $link);
