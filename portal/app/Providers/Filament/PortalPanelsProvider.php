@@ -22,9 +22,15 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
+use Livewire\Livewire;
 
 class PortalPanelsProvider extends ServiceProvider
 {
+    public function boot(): void
+    {
+        Livewire::component('activate-representative', ActivateRepresentative::class);
+    }
+
     public function register(): void
     {
         foreach (['superuser' => 'admin', 'representative' => 'representante', 'teacher' => 'docente'] as $role => $path) {
