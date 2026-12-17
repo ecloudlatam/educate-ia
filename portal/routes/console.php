@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Resend\Client;
+use Resend\Exceptions\ErrorException;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
@@ -78,3 +80,40 @@ Artisan::command('educa:agent:publish', function () {
 
     return 0;
 })->purpose('Crear el agente privado para la evaluación oral en ElevenLabs');
+
+Artisan::command('educa:mail:test {recipient=delivered@resend.dev}', function () {
+    $recipient = trim($this->argument('recipient'));
+    if (! filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
+        $this->error('Ingresa un correo válido.');
+
+        return 1;
+    }
+
+    $sender = config('services.resend.from');
+    if (! filled(config('services.resend.key')) || ! filled($sender)) {
+        $this->error('Configura RESEND_API_KEY y RESEND_FROM.');
+
+        return 1;
+    }
+
+    try {
+        $email = app(Client::class)->emails->send([
+            'from' => $sender,
+            'to' => [$recipient],
+            'subject' => 'Educa IA - Prueba de correo',
+            'text' => 'Mensaje de diagnóstico de la configuración de correo de Educa IA.',
+        ]);
+    } catch (ErrorException $exception) {
+        $this->error($exception->getErrorType().' - '.$exception->getErrorMessage());
+
+        return 1;
+    } catch (Exception $exception) {
+        $this->error('Falló la conexión con Resend ('.class_basename($exception).').');
+
+        return 1;
+    }
+
+    $this->info('Resend aceptó el correo. ID: '.$email->id);
+
+    return 0;
+})->purpose('Probar el correo de Educa IA y mostrar la respuesta de Resend');

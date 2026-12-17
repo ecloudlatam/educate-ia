@@ -246,6 +246,24 @@ class ExamFlowTest extends TestCase
             && $request->hasHeader('Authorization', 'Bearer test-token'));
     }
 
+    public function test_mail_console_uses_resend_test_address_and_prints_id(): void
+    {
+        config([
+            'services.resend.key' => 'test-resend-key',
+            'services.resend.from' => 'Educa IA <exams@example.test>',
+        ]);
+        $transport = Mockery::mock(Transporter::class);
+        $transport->shouldReceive('request')->once()->withArgs(function ($payload) {
+            $request = $payload->toRequest(BaseUri::from('api.resend.com'), new Headers([]));
+            $data = json_decode((string) $request->getBody(), true);
+
+            return $data['to'] === ['delivered@resend.dev'] && $data['from'] === 'Educa IA <exams@example.test>';
+        })->andReturn(['id' => 'resend-test-id']);
+        $this->instance(Client::class, new Client($transport));
+
+        $this->artisan('educa:mail:test')->expectsOutput('Resend aceptó el correo. ID: resend-test-id')->assertSuccessful();
+    }
+
     private function fixtures(): array
     {
         $tenant = DB::table('institutions')->insertGetId(['name' => 'Institución de prueba']);

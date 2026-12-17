@@ -24,6 +24,14 @@ Monorepo de evaluaciones orales. El docente crea un examen en Laravel, comparte 
 
 3. Abre [el portal local](http://localhost:8080) con el superusuario y crea una institución e indica el nombre y correo de su representante. Resend envía un enlace para que el representante defina su contraseña. Si el enlace vence, el superusuario puede reenviar la invitación desde Instituciones. El representante activa su cuenta e ingresa para dar de alta a sus docentes. Cada docente puede registrar estudiantes, crear evaluaciones y compartir invitaciones. Para enviarlas por correo, configura `RESEND_API_KEY` y `RESEND_FROM` con un remitente en un dominio verificado en Resend. Al revisar un intento finalizado, pulsa **Actualizar transcripciones** para importar las respuestas cuando ElevenLabs haya terminado de procesarlas.
 
+## Diagnóstico de correo
+
+Con `RESEND_API_KEY` y `RESEND_FROM` configuradas, ejecuta `php artisan educa:mail:test` desde el portal. El destinatario por defecto es el buzón de prueba de Resend y el comando imprime el ID que devuelve la API. Puedes indicar otro destinatario como argumento.
+
+```sh
+railway ssh --service educate-ia --environment production php artisan educa:mail:test
+```
+
 ## Paneles del portal
 
 La portada pública está en `/`. El acceso de Filament en `/admin/login` dirige a cada cuenta al panel que le corresponde.
