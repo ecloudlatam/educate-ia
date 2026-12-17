@@ -135,6 +135,7 @@ class ExamFlowTest extends TestCase
         Auth::logout();
         $this->flushSession();
         $this->get($links[0])->assertGone();
+        $this->travel(61)->minutes();
         $this->get($links[1])->assertOk()->assertSee('Activa tu cuenta de representante');
         $token = basename(parse_url($links[1], PHP_URL_PATH));
         $this->get('/representantes/'.$representative->id.'/activar/'.$token)->assertRedirect($links[1]);

@@ -75,7 +75,7 @@ class AdministrationController extends Controller
                 'from' => config('services.resend.from'),
                 'to' => [$representative->email],
                 'subject' => 'Activa tu cuenta de representante en Educa IA',
-                'text' => "Hola {$representative->name}, usa este enlace para definir tu contraseña. El enlace vence en una hora.\n\n".$url,
+                'text' => "Hola {$representative->name}, usa este enlace para definir tu contraseña. El enlace vence en 24 horas.\n\n".$url,
             ]);
         } catch (\Throwable $exception) {
             logger()->warning('Resend no pudo enviar la invitación del representante.', ['error' => $exception::class]);
