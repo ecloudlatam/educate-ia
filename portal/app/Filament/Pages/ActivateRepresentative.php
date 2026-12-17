@@ -17,10 +17,14 @@ class ActivateRepresentative extends ResetPassword
     #[Locked]
     public int $representativeId;
 
+    #[Locked]
+    public string $role;
+
     public function mount(?string $email = null, ?string $token = null, ?string $user = null): void
     {
         $representative = User::query()->findOrFail($user);
         $this->ensureInvitationIsValid($representative, $token);
+        $this->role = $representative->role;
         $this->representativeId = $representative->id;
         $this->token = $token;
         $this->form->fill(['email' => $representative->email]);
@@ -55,7 +59,7 @@ class ActivateRepresentative extends ResetPassword
 
     public function getHeading(): string
     {
-        return 'Activa tu cuenta de representante';
+        return 'Activa tu cuenta de '.($this->role === 'teacher' ? 'docente' : 'representante');
     }
 
     public function getTitle(): string
@@ -82,7 +86,7 @@ class ActivateRepresentative extends ResetPassword
 
     private function ensureInvitationIsValid(User $representative, ?string $token): void
     {
-        abort_unless($token && $representative->role === 'representative' && $representative->pending_activation
+        abort_unless($token && in_array($representative->role, ['teacher', 'representative'], true) && $representative->pending_activation
             && Password::tokenExists($representative, $token), 410, 'El enlace venció o ya se utilizó. Solicita una nueva invitación.');
     }
 }

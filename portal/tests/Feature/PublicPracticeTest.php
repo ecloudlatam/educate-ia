@@ -1,0 +1,127 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Academic\Documents;
+use App\Filament\Academic\Evaluations;
+use App\Filament\Academic\Links;
+use App\Filament\Academic\Rubrics;
+use App\Filament\Academic\Scenarios;
+use App\Filament\Pages\Workspace;
+use App\Models\User;
+use App\Services\Practices;
+use App\Services\Questionnaire;
+use Filament\Facades\Filament;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class PublicPracticeTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function member(int $tenant, string $role = 'teacher'): User
+    {
+        $user = User::factory()->create(['institution_id' => $tenant, 'role' => $role]);
+        $user->assignRole($role);
+
+        return $user;
+    }
+
+    private function institution(): int
+    {
+        return DB::table('institutions')->insertGetId(['name' => fake()->unique()->company()]);
+    }
+
+    private function exam(User $user): int
+    {
+        return DB::table('exams')->insertGetId(['institution_id' => $user->institution_id, 'user_id' => $user->id, 'title' => 'Biología', 'scenario' => 'Consulta', 'questions' => '["¿Qué es ADN?"]', 'syllabus' => 'Genes', 'rubric' => 'Precisión']);
+    }
+
+    public function test_reusable_link_binds_independent_attempts_and_expires(): void
+    {
+        $this->freezeTime();
+        $teacher = $this->member($this->institution());
+        $url = (new Practices($teacher))->publish($this->exam($teacher), 24);
+        $this->get($url)->assertOk()->assertSee('Cédula ecuatoriana');
+        config(['exam.ecuador_key' => 'test', 'exam.internal_token' => 'test']);
+        Http::preventStrayRequests();
+        Http::fake(['api.ecuadorapi.com/*' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Participante demo']]), '*/session' => Http::response(['signed_url' => 'voice'])]);
+        $input = ['cedula' => '0100000000', 'consent' => '1'];
+        $this->post($url, ['cedula' => '0', 'consent' => '1'])->assertSessionHasErrors('cedula');
+        $this->post($url, ['cedula' => '1100000000', 'consent' => '1'])->assertSessionHasErrors('cedula');
+        $first = $this->post($url, $input)->assertRedirect()->headers->get('Location');
+        $this->withoutVite()->get($first)->assertOk()->assertSee('Abrir cámara');
+        $this->getJson("$first/state")->assertJsonPath('position', 0);
+        $this->postJson("$first/voice")->assertOk();
+        $this->postJson("$first/start", ['position' => 0, 'conversationId' => 'one'])->assertOk();
+        $this->assertSame(60, DB::table('answers')->sole()->deadline - now()->timestamp);
+        $this->flushSession();
+        $this->get("$first/state")->assertForbidden();
+        $second = $this->post($url, $input)->assertRedirect()->headers->get('Location');
+        $this->assertNotEquals($first, $second);
+        $this->assertDatabaseCount('students', 0);
+        $this->assertDatabaseCount('attempts', 2);
+        $this->assertDatabaseHas('attempts', ['participant' => 'Participante demo', 'student_id' => null, 'verified_at' => null]);
+        $this->getJson("$second/state")->assertJsonPath('deadline', null);
+        $this->travel(24)->hours();
+        $this->get($url)->assertGone();
+        $this->post($url, $input)->assertGone();
+        Http::assertSentCount(4);
+    }
+
+    public function test_panels_and_library_scope(): void
+    {
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant);
+        $rep = $this->member($tenant, 'representative');
+        $other = $this->member($this->institution(), 'representative');
+        $peer = $this->member($tenant);
+        $id = $this->exam($teacher);
+        $this->actingAs($teacher)->get('/docente')->assertOk()->assertDontSee('Registrar estudiante')->assertSee('Biología');
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::test(Documents::class)->callAction('create', ['title' => 'Cuestionario ADN', 'body' => '¿Qué es ADN?'])->assertHasNoActionErrors()->assertSee('Cuestionario ADN');
+        Livewire::test(Workspace::class)->callAction('publish', ['hours' => 24], ['id' => $id])->assertRedirect();
+        $this->actingAs($peer)->get('/docente/links')->assertOk()->assertDontSee('Biología');
+        $this->get('/docente/documents')->assertOk()->assertDontSee('Cuestionario ADN');
+        $this->actingAs($other)->get('/representante/evaluaciones')->assertOk()->assertDontSee('Biología');
+        $this->get('/representante/links')->assertOk()->assertDontSee('Biología');
+        $this->actingAs($rep)->get('/representante')->assertOk()->assertSee('Invitar docente')->assertDontSee('Contraseña inicial');
+        $this->get('/representante/links')->assertOk()->assertSee('Biología')->assertSee('Copiar enlace');
+        $this->get('/representante/evaluaciones')->assertOk()->assertSee('Biología');
+        $this->get('/representante/documents')->assertOk()->assertSee('Cuestionario ADN');
+        Filament::setCurrentPanel(Filament::getPanel('representative'));
+        foreach ([Scenarios::class, Rubrics::class] as $class) {
+            Livewire::test($class)->callAction('create', ['title' => 'Material', 'body' => 'Contenido'])->assertHasNoActionErrors();
+        }
+        Livewire::test(Evaluations::class)->callAction('createExam', ['title' => 'Examen 2', 'syllabus' => 'Temario', 'scenario' => 'Contexto', 'questions' => "Uno\nDos", 'rubric' => 'Puntaje'])->assertHasNoActionErrors()->assertSee('Examen 2');
+        $this->assertDatabaseHas('exams', ['user_id' => $rep->id, 'title' => 'Examen 2']);
+        Livewire::test(Links::class)->callAction('revoke', [], ['id' => DB::table('practice_links')->sole()->id])->assertSee('Revocado');
+    }
+
+    public function test_camera_warnings_only(): void
+    {
+        $teacher = $this->member($this->institution());
+        $url = (new Practices($teacher))->publish($this->exam($teacher), 24);
+        config(['exam.ecuador_key' => 'test', 'exam.internal_token' => 'test']);
+        Http::fake(['api.ecuadorapi.com/*' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Participante demo']]), '*/presence' => Http::sequence()
+            ->push(['people' => 1, 'center' => [.5, .5]])->push(['people' => 1, 'center' => [.8, .5]])->push(['people' => 0])->push(['people' => 0])]);
+        $base = $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->headers->get('Location');
+        foreach ([null, 'movement', null, 'out_of_frame'] as $warning) {
+            $this->postJson($base.'/presence', ['frame' => UploadedFile::fake()->create('frame.jpg', 12, 'image/jpeg')])->assertOk()->assertJsonPath('warning', $warning);
+        }
+        $this->postJson($base.'/camera-off')->assertOk();
+        $this->assertDatabaseCount('camera_warnings', 3);
+        $this->getJson($base.'/state')->assertOk()->assertJsonPath('finished', false);
+    }
+
+    public function test_document_processing(): void
+    {
+        config(['exam.llama_key' => 'test']);
+        Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
+        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?",app(Questionnaire::class)->result('job'));
+    }
+}

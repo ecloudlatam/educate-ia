@@ -20,7 +20,7 @@
 <x-filament::section>
     <x-slot name="heading">Avisos de cámara</x-slot>
     <ul>@forelse ($warnings as $warning)
-        <li>{{ date('H:i:s', $warning->observed_at) }} · {{ $warning->kind === 'out_of_frame' ? 'Fuera de encuadre' : 'Más de una persona' }}</li>
+        <li>{{ date('H:i:s', $warning->observed_at) }} · {{ match($warning->kind){'out_of_frame'=>'Fuera de encuadre','movement'=>'Cambio de posición','camera_off'=>'Cámara interrumpida',default=>'Más de una persona'} }}</li>
     @empty <li>Sin avisos registrados.</li> @endforelse</ul>
 </x-filament::section>
 @if ($attempt->finished_at)

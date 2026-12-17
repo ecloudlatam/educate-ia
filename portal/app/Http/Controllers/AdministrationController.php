@@ -10,7 +10,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rules\Password;
 use Resend\Client;
 
 class AdministrationController extends Controller
@@ -78,18 +77,18 @@ class AdministrationController extends Controller
             return back()->withErrors(['mail' => 'Espera un minuto desde el último envío de esta invitación.']);
         }
 
-        $url = route('filament.representative.invitation', [$representative, $token]);
+        $url = route('filament.'.$representative->role.'.invitation', [$representative, $token]);
         try {
             app(Client::class)->emails->send([
                 'from' => config('services.resend.from'),
                 'to' => [$representative->email],
-                'subject' => 'Activa tu cuenta de representante en Educa IA',
+                'subject' => 'Activa tu cuenta de '.($representative->role === 'teacher' ? 'docente' : 'representante').' en Educa IA',
                 'text' => "Hola {$representative->name}, usa este enlace para definir tu contraseña. El enlace vence en 24 horas.\n\n".$url,
             ]);
         } catch (\Throwable $exception) {
-            logger()->warning('Resend no pudo enviar la invitación del representante.', ['error' => $exception::class]);
+            logger()->warning('Resend no pudo enviar la invitación de activación.', ['error' => $exception::class]);
 
-            return back()->withErrors(['mail' => 'La cuenta sigue pendiente. Puedes reenviar la invitación desde Instituciones.']);
+            return back()->withErrors(['mail' => 'La cuenta sigue pendiente. Puedes reenviar la invitación desde tu panel.']);
         }
 
         return back()->with('notice', $notice);
@@ -100,19 +99,28 @@ class AdministrationController extends Controller
         $user = $request->user();
         abort_unless($user->mayUseWorkspace('representative'), 403);
         $request->merge(['email' => Str::lower($request->string('email')->trim()->toString())]);
-        $data = $request->validate($this->accountRules());
-        $this->createAccount($data, 'teacher', (int) $user->institution_id);
 
-        return back()->with('notice', 'Cuenta docente creada.');
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'email' => 'required|email|max:255|unique:users,email',
+            'teacher_group' => 'nullable|string|max:80', 'password' => 'prohibited', 'password_confirmation' => 'prohibited',
+        ]);
+        $teacher = $this->createAccount([...$data, 'password' => Str::random(48), 'pending_activation' => true], 'teacher', (int) $user->institution_id);
+
+        return $this->sendInvitation($teacher, 'Invitación docente enviada.');
     }
 
-    private function accountRules(): array
+    public function manageTeacher(Request $request, User $user): RedirectResponse
     {
-        return [
-            'name' => 'required|string|max:120',
-            'email' => 'required|email|max:255|unique:users,email',
-            'password' => ['required', 'confirmed', 'max:72', Password::min(12)],
-        ];
+        $actor = $request->user();
+        abort_unless($actor->mayUseWorkspace('representative') && $actor->institution_id === $user->institution_id && $user->role === 'teacher', 403);
+        if ($request->input('action') === 'resend') {
+            abort_unless($user->pending_activation, 409);
+
+            return $this->sendInvitation($user, 'Invitación reenviada.');
+        }
+        $user->forceFill($request->validate(['teacher_group' => 'present|nullable|string|max:80']))->save();
+
+        return back()->with('notice', 'Grupo actualizado.');
     }
 
     private function createAccount(array $data, string $role, int $institution): User
@@ -121,7 +129,7 @@ class AdministrationController extends Controller
             $user = new User;
             $user->forceFill([
                 'name' => $data['name'], 'email' => $data['email'], 'password' => $data['password'],
-                'role' => $role, 'institution_id' => $institution,
+                'teacher_group' => $data['teacher_group'] ?? null, 'role' => $role, 'institution_id' => $institution,
                 'pending_activation' => $data['pending_activation'] ?? false,
             ])->save();
             $user->assignRole($role);

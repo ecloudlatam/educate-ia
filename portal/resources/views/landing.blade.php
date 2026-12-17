@@ -24,7 +24,7 @@
 </section>
 <div class="grid features">
     <article><h2>Diseña la evaluación</h2><p>Define el temario, el escenario y los criterios de calificación.</p></article>
-    <article><h2>Comparte la invitación</h2><p>Cada estudiante recibe un enlace personal para responder por voz.</p></article>
+    <article><h2>Comparte la invitación</h2><p>Copia un enlace general con vencimiento para que el grupo responda por voz sin crear cuentas.</p></article>
     <article><h2>Revisa las respuestas</h2><p>Consulta la transcripción y registra la nota con tu rúbrica.</p></article>
 </div>
 @endsection

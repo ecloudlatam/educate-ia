@@ -106,10 +106,10 @@ class ExamFlowTest extends TestCase
         ]);
         $links = [];
         $transport = Mockery::mock(Transporter::class);
-        $transport->shouldReceive('request')->twice()->andReturnUsing(function ($payload) use (&$links) {
+        $transport->shouldReceive('request')->times(3)->andReturnUsing(function ($payload) use (&$links) {
             $request = $payload->toRequest(BaseUri::from('api.resend.com'), new Headers([]));
             $data = json_decode((string) $request->getBody(), true);
-            $this->assertSame(['representative@example.test'], $data['to']);
+            $this->assertSame([count($links) < 2 ? 'representative@example.test' : 'teacher@example.test'], $data['to']);
             $links[] = trim(substr($data['text'], strrpos($data['text'], "\n")));
 
             return ['id' => 'test-email'];
@@ -160,12 +160,21 @@ class ExamFlowTest extends TestCase
         $this->post(route('institutions.store'), $data)->assertForbidden();
         $this->post(route('teachers.store'), [
             ...$data, 'email' => 'teacher@example.test', 'institution_id' => 9000, 'role' => 'superuser',
-            'password' => 'teacher-password', 'password_confirmation' => 'teacher-password',
+            'teacher_group' => 'Ciencias',
         ])->assertRedirect();
 
         $teacher = User::query()->where('email', 'teacher@example.test')->sole();
         $this->assertSame($representative->institution_id, $teacher->institution_id);
         $this->assertSame('teacher', $teacher->role);
+        $this->assertTrue($teacher->pending_activation);
+        $this->assertSame('Ciencias', $teacher->teacher_group);
+        Auth::logout();
+        $this->flushSession();
+        $this->get($links[2])->assertOk()->assertSee('Activa tu cuenta de docente');
+        Livewire::test(ActivateRepresentative::class, ['user' => (string) $teacher->id, 'token' => basename($links[2])])
+            ->fillForm(['password' => 'clave123', 'passwordConfirmation' => 'clave123'])->call('resetPassword')->assertRedirect('/admin/login');
+        $teacher->refresh();
+        $this->assertFalse($teacher->pending_activation);
         $this->flushSession();
         $this->actingAs($teacher)->get(route('dashboard'))->assertRedirect('/docente');
         $this->get('/docente')->assertOk();

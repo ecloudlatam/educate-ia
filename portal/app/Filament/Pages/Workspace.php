@@ -2,8 +2,16 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Academic\Links;
 use App\Models\User;
+use App\Services\Practices;
+use App\Services\Questionnaire;
+use Filament\Actions\Action;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Set;
 use Filament\Pages\Page;
 use Illuminate\Support\Facades\DB;
 
@@ -57,25 +65,61 @@ class Workspace extends Page
 
         $tenant = $user->institution_id;
         $institution = DB::table('institutions')->find($tenant);
-        if ($user->role === 'representative') {
+        if ($user->role === 'representative' && static::class === self::class) {
             return [
                 'content' => 'representative',
                 'institution' => $institution,
                 'teachers' => User::query()->where('institution_id', $tenant)
-                    ->where('role', 'teacher')->orderBy('name')->get(['name', 'email']),
+                    ->where('role', 'teacher')->orderBy('teacher_group')->orderBy('name')->get(),
             ];
         }
 
+        $library = new Practices($user);
+
         return [
-            'content' => 'dashboard',
-            'institution' => $institution,
-            'students' => DB::table('students')->where('institution_id', $tenant)->orderBy('name')->get(),
-            'exams' => DB::table('exams')->where('institution_id', $tenant)
-                ->where('user_id', $user->id)->latest('id')->get(),
-            'attempts' => DB::table('attempts')->join('exams', 'attempts.exam_id', '=', 'exams.id')
-                ->join('students', 'attempts.student_id', '=', 'students.id')
-                ->where('exams.institution_id', $tenant)->where('exams.user_id', $user->id)
-                ->latest('attempts.id')->get(['attempts.*', 'exams.title', 'students.name']),
+            'content' => 'dashboard', 'institution' => $institution,
+            'exams' => $user->can('exams.manage') ? $library->exams()->join('users', 'users.id', '=', 'exams.user_id')->latest('exams.id')->get(['exams.*', 'users.name']) : [],
+            'attempts' => $user->can('attempts.review') ? $library->exams()->join('attempts', 'attempts.exam_id', '=', 'exams.id')
+                ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
+                ->latest('attempts.id')->get(['attempts.*', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]) : [],
         ];
+    }
+
+    private function library(): Practices
+    {
+        abort_unless(static::canAccess() && auth()->user()->can('exams.manage'), 403);
+
+        return new Practices(auth()->user());
+    }
+
+    protected function getHeaderActions(): array
+    {
+        if (auth()->user()->role === 'superuser' || ! auth()->user()->can('exams.manage') || (auth()->user()->role === 'representative' && static::class === self::class)) {
+            return [];
+        }
+        $fields = [TextInput::make('title')->label('Título de la evaluación')->required()->maxLength(150),
+            Textarea::make('syllabus')->label('Temario')->required()->maxLength(4000)];
+        foreach (['scenario' => 'Escenario', 'questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
+            $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->searchable()
+                ->options(fn () => $this->library()->materials($key)->whereNull('parse_job')->where('body', '!=', '')->pluck('title', 'id'))
+                ->dehydrated(false)->live()->afterStateUpdated(fn (Set $set, $state) => $set($key, $state ? $this->library()->materials($key)->where('id', $state)->value('body') : ''));
+            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
+        }
+
+        return [Action::make('createExam')->label('Crear evaluación')->form($fields)->action(function (array $data) {
+            $this->library();
+            $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
+            DB::table('exams')->insert([...$data, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
+        })];
+    }
+
+    public function publishAction(): Action
+    {
+        return Action::make('publish')->label('Generar enlace público')->form([
+            TextInput::make('hours')->label('Duración en horas')->integer()->minValue(1)->maxValue(8760)->default(24)->required(),
+        ])->action(function (array $arguments, array $data) {
+            $this->library()->publish($arguments['id'], $data['hours']);
+            $this->redirect(Links::getUrl(panel: auth()->user()->role));
+        });
     }
 }

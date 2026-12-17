@@ -26,11 +26,14 @@ class ExamController extends Controller
     {
         $attempt = DB::table('attempts')->where('token_hash', hash('sha256', $token))->first();
         abort_unless($attempt && $attempt->expires_at > now()->timestamp, 404);
+        if ($attempt->practice_link_id) {
+            abort_unless($attempt->participant && $attempt->browser_binding && DB::table('practice_links')->where('id', $attempt->practice_link_id)->whereNull('revoked_at')->exists(), 403);
+        }
         if ($attempt->browser_binding) {
             $binding = $request->session()->get('oral.'.$attempt->id, '');
             abort_unless(hash_equals($attempt->browser_binding, hash('sha256', $binding)), 403);
         }
-        abort_if($verified && ! $attempt->verified_at, 403);
+        abort_if($verified && ! $attempt->verified_at && ! $attempt->practice_link_id, 403);
 
         return $attempt;
     }
@@ -42,14 +45,14 @@ class ExamController extends Controller
         return view('oral', [
             'exam' => DB::table('exams')->find($attempt->exam_id),
             'base' => route('oral.show', $token),
-            'verified' => (bool) $attempt->verified_at,
+            'verified' => (bool) ($attempt->verified_at || $attempt->practice_link_id), 'publicPractice' => (bool) $attempt->practice_link_id,
         ]);
     }
 
     public function identity(Request $request, string $token): JsonResponse
     {
         $attempt = $this->attempt($request, $token, false);
-        abort_if($attempt->verified_at, 409);
+        abort_if($attempt->verified_at || $attempt->practice_link_id, 409);
         $session = $this->service('vision')->post('/identity/session')->throw()->json();
         $request->session()->put('liveness.'.$attempt->id, $session['sessionId']);
 
@@ -60,7 +63,7 @@ class ExamController extends Controller
     {
         $attempt = $this->attempt($request, $token, false);
         $session = $request->session()->get('liveness.'.$attempt->id);
-        abort_unless($session && ! $attempt->verified_at, 409);
+        abort_unless(! $attempt->practice_link_id && $session && ! $attempt->verified_at, 409);
 
         $student = DB::table('students')->find($attempt->student_id);
         $reference = Storage::disk('local')->get($student->reference);
@@ -156,6 +159,15 @@ class ExamController extends Controller
         return response()->json($this->current($attempt));
     }
 
+    public function cameraOff(Request $request, string $token): JsonResponse
+    {
+        $attempt = $this->attempt($request, $token);
+        abort_if($attempt->finished_at, 409);
+        DB::table('camera_warnings')->insert(['attempt_id' => $attempt->id, 'kind' => 'camera_off', 'observed_at' => now()->timestamp]);
+
+        return response()->json(['warning' => 'camera_off']);
+    }
+
     public function presence(Request $request, string $token): JsonResponse
     {
         $attempt = $this->attempt($request, $token);
@@ -170,16 +182,21 @@ class ExamController extends Controller
         };
         $key = 'presence.'.$attempt->id;
         $previous = $request->session()->get($key, []);
+        $center = $result['center'] ?? null;
+        $recent = now()->timestamp - ($previous['at'] ?? 0) <= 8;
+        // Compara el centro normalizado de la persona entre muestras consecutivas.
+        $movement = $recent && $center && ($previous['center'] ?? null)
+            && hypot($center[0] - $previous['center'][0], $center[1] - $previous['center'][1]) > 0.25;
         $repeated = $kind && ($previous['kind'] ?? null) === $kind
             && now()->timestamp - ($previous['at'] ?? 0) <= 8;
-        $alert = $repeated ? $kind : null;
+        $alert = $movement ? 'movement' : ($repeated ? $kind : null);
 
-        if ($alert && ! ($previous['logged'] ?? false)) {
+        if ($alert && (! $recent || ($previous['logged'] ?? null) !== $alert)) {
             DB::table('camera_warnings')->insert([
-                'attempt_id' => $attempt->id, 'kind' => $kind, 'observed_at' => now()->timestamp,
+                'attempt_id' => $attempt->id, 'kind' => $alert, 'observed_at' => now()->timestamp,
             ]);
         }
-        $request->session()->put($key, ['kind' => $kind, 'at' => now()->timestamp, 'logged' => (bool) $alert]);
+        $request->session()->put($key, ['kind' => $kind, 'at' => now()->timestamp, 'logged' => $alert, 'center' => $center]);
 
         return response()->json(['warning' => $alert]);
     }

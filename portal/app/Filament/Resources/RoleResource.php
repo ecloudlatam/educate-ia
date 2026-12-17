@@ -14,7 +14,9 @@ class RoleResource extends ShieldRoleResource
     public const PERMISSIONS = [
         'representative' => [
             'workspace.representative' => 'Acceder al panel de representante',
-            'teachers.manage' => 'Crear docentes de su institución',
+            'teachers.manage' => 'Invitar y agrupar docentes',
+            'exams.manage' => 'Gestionar evaluaciones y enlaces del instituto',
+            'attempts.review' => 'Revisar intentos del instituto',
         ],
         'teacher' => [
             'workspace.teacher' => 'Acceder al panel docente',

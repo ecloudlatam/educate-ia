@@ -27,7 +27,7 @@ class TeacherController extends Controller
 
     private function tenant(Request $request): int
     {
-        abort_unless($request->user()->mayUseWorkspace('teacher'), 403);
+        abort_unless($request->user()->mayUseWorkspace('teacher') || $request->user()->mayUseWorkspace('representative'), 403);
 
         return (int) $request->user()->institution_id;
     }
@@ -36,7 +36,7 @@ class TeacherController extends Controller
     {
         $this->tenant($request);
 
-        return new RedirectResponse(Workspace::getUrl(panel: 'teacher'));
+        return new RedirectResponse(Workspace::getUrl(panel: $request->user()->role));
     }
 
     public function student(Request $request): RedirectResponse
@@ -138,10 +138,10 @@ class TeacherController extends Controller
     private function ownedAttempt(Request $request, int $attempt): stdClass
     {
         $record = DB::table('attempts')->join('exams', 'attempts.exam_id', '=', 'exams.id')
-            ->join('students', 'attempts.student_id', '=', 'students.id')
-            ->where('exams.institution_id', $this->tenant($request))->where('exams.user_id', $request->user()->id)
+            ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
+            ->where('exams.institution_id', $this->tenant($request))->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id))
             ->where('attempts.id', $attempt)
-            ->first(['attempts.*', 'exams.rubric', 'exams.questions', 'exams.title', 'students.name']);
+            ->first(['attempts.*', 'exams.rubric', 'exams.questions', 'exams.title', DB::raw('coalesce(attempts.participant,students.name) as name')]);
         abort_unless($record, 404);
 
         return $record;

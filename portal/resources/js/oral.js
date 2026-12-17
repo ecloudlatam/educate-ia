@@ -51,12 +51,24 @@ export function mountExam() {
         video.srcObject = null;
     }
 
+    function cameraLost() {
+        if (completed || !stream) return;
+        stream.getTracks().forEach(track => track.stop());
+        stream = undefined;
+        warning.textContent = 'Se interrumpió la cámara. Reactívala para continuar. El reloj sigue corriendo.';
+        verify.hidden = false;
+        verify.textContent = 'Reactivar cámara';
+        next.disabled = true;
+        conversation?.setMicMuted(true);
+        void api('camera-off', {}).catch(showError);
+    }
+
     const frame = document.createElement('canvas');
     frame.width = 416;
     async function checkPresence() {
         if (completed) return;
         try {
-            if (video.readyState >= 2) {
+            if (stream?.active && video.readyState >= 2) {
                 frame.height = Math.round(frame.width * video.videoHeight / video.videoWidth);
                 frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
                 const image = await new Promise((resolve) => frame.toBlob(resolve, 'image/jpeg', 0.7));
@@ -64,7 +76,9 @@ export function mountExam() {
                     const data = new FormData();
                     data.append('frame', image, 'frame.jpg');
                     const { warning: kind } = await api('presence', data);
+                    if (!stream?.active) return;
                     warning.textContent = {
+                        movement: 'Cambiaste de posición. Mantente en el centro de la cámara.',
                         out_of_frame: 'Vuelve a colocarte frente a la cámara.',
                         multiple_people: 'Se detectó otra persona en el encuadre.',
                     }[kind] || '';
@@ -98,11 +112,22 @@ export function mountExam() {
         renderState(current);
         if (completed) return;
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        const track = stream.getVideoTracks()[0];
+        track.onended = cameraLost;
+        track.onmute = () => setTimeout(() => {
+            if (track.muted && stream?.getVideoTracks()[0] === track) cameraLost();
+        }, 1500);
         video.srcObject = stream;
+        warning.textContent = '';
+        if (!presenceTimer) presenceTimer = setTimeout(checkPresence, 1000);
         verify.hidden = true;
         status.textContent = '';
         if (current.deadline) {
-            status.textContent = 'La pregunta está en curso. Espera al siguiente turno.';
+            if (conversation) {
+                conversation.setMicMuted(false);
+                question.textContent = current.question;
+                status.textContent = 'Responde en voz alta.';
+            } else status.textContent = 'La pregunta está en curso. Espera al siguiente turno.';
             runClock(current);
         }
     }
@@ -208,14 +233,14 @@ export function mountExam() {
             const played = await playback;
             clearTimeout(timeout);
             if (!played || ended) throw new Error('No se pudo reproducir la pregunta.');
+            if (!stream?.active) throw new Error('Reactiva la cámara.');
             const current = await api('start', { position, conversationId: conversation.getId() });
             if (!current.deadline || current.position !== position) throw new Error('El turno ya cambió.');
             started = true;
             status.textContent = 'Responde en voz alta.';
             next.hidden = true;
             question.textContent = state.question;
-            conversation.setMicMuted(false);
-            if (!presenceTimer) void checkPresence();
+            conversation.setMicMuted(!stream?.active);
             runClock(current);
         } catch (error) {
             if (conversation) await conversation.endSession().catch(() => {});

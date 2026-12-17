@@ -85,4 +85,6 @@ def presence(frame: bytes = File()):
         raise HTTPException(422) from exc
     with inference_lock:
         result = detector().predict(image, classes=[0], conf=0.55, imgsz=416, verbose=False)[0]
-    return {"people": len(result.boxes)}
+    count = len(result.boxes)
+    center = result.boxes.xywhn[0, :2].tolist() if count == 1 else None
+    return {"people": count, "center": center}

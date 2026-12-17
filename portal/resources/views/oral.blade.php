@@ -7,7 +7,7 @@
     <h1>{{ $exam->title }}</h1>
     <p>{{ $exam->scenario }}</p>
     <p>Activa la cámara y el micrófono. Cada pregunta tiene 60 segundos para responder.</p>
-    <p>Al ingresar se verifica tu identidad. Durante el examen se analizan imágenes de la cámara para avisarte si sales del encuadre o aparece otra persona.</p>
+    <p>@if($publicPractice)Cédula consultada.@else Al ingresar se verifica tu identidad. @endif Durante el examen se analizan imágenes de la cámara para avisarte si sales del encuadre o aparece otra persona.</p>
     <x-filament::button type="button" id="verify">{{ $verified ? 'Abrir cámara y continuar' : 'Verificar identidad' }}</x-filament::button>
     <div id="liveness"></div>
     <section id="session" hidden>

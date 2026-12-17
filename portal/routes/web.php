@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AdministrationController;
 use App\Http\Controllers\ExamController;
+use App\Http\Controllers\PracticeController;
 use App\Http\Controllers\RepresentativeInvitationController;
 use App\Http\Controllers\TeacherController;
 use Illuminate\Support\Facades\Route;
@@ -14,6 +15,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/teacher', [TeacherController::class, 'index'])->name('teacher.dashboard');
     Route::post('/institutions', [AdministrationController::class, 'institution'])->name('institutions.store');
     Route::post('/representatives/{user}/invite', [AdministrationController::class, 'resend'])->middleware('throttle:8,1,representative-invite')->name('representatives.resend');
+    Route::post('/teachers/{user}', [AdministrationController::class, 'manageTeacher'])->middleware(['can:teachers.manage', 'throttle:15,1'])->name('teachers.manage');
     Route::post('/teachers', [AdministrationController::class, 'teacher'])->middleware('can:teachers.manage')->name('teachers.store');
     Route::post('/logout', [TeacherController::class, 'logout'])->name('logout');
     Route::post('/students', [TeacherController::class, 'student'])->middleware('can:students.manage')->name('students.store');
@@ -32,5 +34,11 @@ Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {
     Route::get('/state', [ExamController::class, 'state']);
     Route::post('/voice', [ExamController::class, 'voice'])->block(35, 35);
     Route::post('/start', [ExamController::class, 'start'])->block(35, 35);
+    Route::post('/camera-off', [ExamController::class, 'cameraOff'])->middleware('throttle:5,1,camera')->block(35, 35);
     Route::post('/presence', [ExamController::class, 'presence'])->block(35, 35);
+});
+
+Route::prefix('practica/{token}')->controller(PracticeController::class)->group(function () {
+    Route::get('/', 'show')->name('practice.show');
+    Route::post('/', 'enter')->middleware('throttle:6,1,cedula')->block(15, 15);
 });
