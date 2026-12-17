@@ -10,7 +10,6 @@ use Filament\Http\Responses\Auth\Contracts\PasswordResetResponse;
 use Filament\Pages\Auth\PasswordReset\ResetPassword;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Validation\Rules\Password as PasswordRule;
 use Livewire\Attributes\Locked;
 
 class ActivateRepresentative extends ResetPassword
@@ -72,7 +71,6 @@ class ActivateRepresentative extends ResetPassword
     protected function getPasswordFormComponent(): Component
     {
         return parent::getPasswordFormComponent()
-            ->rule(PasswordRule::min(12))
             ->maxLength(72)
             ->rule(fn () => function (string $attribute, mixed $value, \Closure $fail): void {
                 if (is_string($value) && strlen($value) > 72) {

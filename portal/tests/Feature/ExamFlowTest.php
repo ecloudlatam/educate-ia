@@ -140,14 +140,14 @@ class ExamFlowTest extends TestCase
         $this->get('/representantes/'.$representative->id.'/activar/'.$token)->assertRedirect($links[1]);
         Livewire::test(ActivateRepresentative::class, [
             'user' => (string) $representative->id, 'token' => $token,
-        ])->fillForm(['password' => 'own-long-password', 'passwordConfirmation' => 'own-long-password'])
+        ])->fillForm(['password' => 'clave123', 'passwordConfirmation' => 'clave123'])
             ->call('resetPassword')->assertRedirect('/admin/login');
         $this->get($links[1])->assertGone();
         $representative->refresh();
         $this->assertFalse($representative->pending_activation);
-        $this->assertTrue(Hash::check('own-long-password', $representative->password));
+        $this->assertTrue(Hash::check('clave123', $representative->password));
         Livewire::test(PortalLogin::class)
-            ->fillForm(['email' => $representative->email, 'password' => 'own-long-password'])
+            ->fillForm(['email' => $representative->email, 'password' => 'clave123'])
             ->call('authenticate')->assertRedirect(route('dashboard'));
         $this->flushSession();
         $this->actingAs($representative)->get(route('dashboard'))->assertRedirect('/representante');
