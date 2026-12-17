@@ -8,10 +8,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::view('/', 'landing')->name('landing');
 Route::redirect('/login', '/admin/login')->name('login');
-Route::middleware('throttle:8,1,representative-activation')->group(function () {
-    Route::get('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'show'])->name('representatives.activation');
-    Route::post('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'activate'])->name('representatives.activate');
-});
+Route::get('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'show']);
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [AdministrationController::class, 'index'])->name('dashboard');
     Route::get('/teacher', [TeacherController::class, 'index'])->name('teacher.dashboard');

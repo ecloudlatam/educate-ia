@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Filament\Pages\ActivateRepresentative;
 use App\Filament\Pages\PortalLogin;
 use App\Filament\Pages\Workspace;
 use App\Filament\Resources\RoleResource;
@@ -18,6 +19,7 @@ use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 
@@ -51,6 +53,11 @@ class PortalPanelsProvider extends ServiceProvider
                 DispatchServingFilamentEvent::class,
             ])
             ->authMiddleware([Authenticate::class]);
+
+        if ($role === 'representative') {
+            $panel->routes(fn () => Route::get('/activar/{user}/{token}', ActivateRepresentative::class)
+                ->middleware('throttle:8,1,representative-activation')->name('invitation'));
+        }
 
         if ($role === 'superuser') {
             $panel->default()->resources([RoleResource::class])->plugin(FilamentShieldPlugin::make());

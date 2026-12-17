@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\ActivateRepresentative;
 use App\Filament\Pages\PortalLogin;
 use App\Filament\Resources\RoleResource\Pages\EditRole;
 use App\Models\User;
@@ -135,8 +136,12 @@ class ExamFlowTest extends TestCase
         $this->flushSession();
         $this->get($links[0])->assertGone();
         $this->get($links[1])->assertOk()->assertSee('Activa tu cuenta de representante');
-        $this->post($links[1], ['password' => 'own-long-password', 'password_confirmation' => 'own-long-password'])
-            ->assertRedirect('/admin/login');
+        $token = basename(parse_url($links[1], PHP_URL_PATH));
+        $this->get('/representantes/'.$representative->id.'/activar/'.$token)->assertRedirect($links[1]);
+        Livewire::test(ActivateRepresentative::class, [
+            'user' => (string) $representative->id, 'token' => $token,
+        ])->fillForm(['password' => 'own-long-password', 'passwordConfirmation' => 'own-long-password'])
+            ->call('resetPassword')->assertRedirect('/admin/login');
         $this->get($links[1])->assertGone();
         $representative->refresh();
         $this->assertFalse($representative->pending_activation);

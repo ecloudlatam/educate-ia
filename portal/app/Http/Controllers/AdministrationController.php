@@ -69,7 +69,7 @@ class AdministrationController extends Controller
             return PasswordBroker::createToken($locked);
         });
 
-        $url = route('representatives.activation', [$representative, $token]);
+        $url = route('filament.representative.invitation', [$representative, $token]);
         try {
             app(Client::class)->emails->send([
                 'from' => config('services.resend.from'),
