@@ -1,0 +1,77 @@
+.voice-stage {
+    --accent:#71f2d5;
+    --subtle:#b2c9d0;
+    display:grid;
+    grid-template-columns: minmax(230px, 34%) minmax(0, 1fr);
+    align-items:center;
+    gap:clamp(1.2rem,4vw,3.2rem);
+    padding:clamp(1.2rem,3vw,2.3rem);
+    background: radial-gradient(ellipse at 14% 50%,#123f454d,transparent 53%),#08161e;
+    color:#f1f9fb;
+    border:1px solid #203944;
+    border-radius:22px;
+    box-shadow:0 12px 32px #0a253018;
+    margin:1.25rem 0;
+    overflow:hidden;
+    color-scheme:dark;
+}
+.voice-stage[data-urgent="true"] { --accent:#ffb577 }
+.voice-stage[data-phase="error"] { --accent:#ffa8a0 }
+.voice-dial {
+    position:relative;
+    display:grid;
+    place-items:center;
+    width:100%;
+    max-width:310px;
+    aspect-ratio:1;
+    justify-self:center;
+    isolation:isolate;
+}
+.voice-dial::before {
+    content:"";
+    position:absolute;
+    inset:-35%;
+    background:radial-gradient(circle,#c0f6ff25 .85px,transparent 1px) 0 0/10px 10px;
+    mask-image:radial-gradient(ellipse,black 25%,transparent 70%);
+    z-index:-1;
+}
+.voice-dial canvas,.voice-dial svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.voice-dial svg { fill:none;stroke-width:3 }
+.voice-remaining { stroke:var(--accent); stroke-linecap:round; transition:stroke-dashoffset .2s linear,stroke .3s }
+.voice-dial>div {text-align:center;position:relative}
+.voice-clock {display:block;font:600 clamp(2.1rem,4vw,3.25rem)/1.15 system-ui;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.voice-caption {display:block;color:var(--accent);font-size:.72rem;margin-top:.35rem;font-weight:600;letter-spacing:.07em;text-transform:uppercase}
+.voice-copy {min-width:0;overflow-wrap:anywhere}
+.voice-summary,.voice-controls { display:flex;align-items:center;flex-wrap:wrap;gap:.75rem }
+.voice-summary {justify-content:space-between;font-size:.875rem;font-weight:600;color:var(--subtle)}
+.voice-phase {display:inline-flex;align-items:center;gap:.55rem;color:var(--accent)}
+.voice-phase::before { content:"";width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor }
+.voice-steps {display:flex;gap:4px;margin:1rem 0 1.4rem}
+.voice-steps i {flex:1;height:4px;border-radius:4px;background:#2c414e}
+.voice-steps .done {background:#479a90}
+.voice-steps .current {background:var(--accent)}
+.voice-stage h2 {font-size:clamp(1.25rem,2.4vw,1.7rem);font-weight:600;line-height:1.28;letter-spacing:-.02em;margin:0 0 .8rem;color:inherit}
+.voice-stage p,.voice-stage pre {font:inherit;font-size:.95rem;color:var(--subtle);margin:.8rem 0;white-space:pre-line}
+.voice-stage p:empty {display:none}
+.voice-stage .warning,.voice-stage[data-phase="error"] [role="status"]:not(.voice-phase) {color:#ffd2ad}
+.voice-controls {margin-top:1.25rem}
+.voice-controls button {display:inline-flex;align-items:center;gap:.45rem;background:var(--accent);color:#08252b;border:1px solid transparent;font-size:.92rem;font-weight:650;border-radius:10px;padding:.7rem 1rem}
+.voice-controls button.secondary {background:#ffffff09;border-color:#54717b;color:#f1f9fb}
+.voice-controls button:hover {filter:brightness(1.12);border-color:currentColor}
+.voice-controls button:focus-visible {outline:3px solid white;outline-offset:4px}
+.voice-controls button svg {width:18px;height:18px}
+.voice-stage [hidden] {display:none!important}
+.voice-stage video {display:block;width:136px;max-height:104px;object-fit:cover;border-radius:12px;transform:scaleX(-1);margin-top:1rem}
+.voice-stage video:not([src]):not(.live) {display:none}
+@media(max-width:680px) {
+    main:has(.voice-stage) {padding:1rem;max-width:100vw}
+    main:has(.voice-stage) h1 {font-size:1.5rem;line-height:1.2}
+    main:has(.voice-stage) header {flex-wrap:wrap}
+    .voice-stage {grid-template-columns:minmax(0,1fr);gap:1rem;padding:1rem}
+    .voice-dial {width:min(55vw,215px)}
+    .voice-summary {font-size:.8rem}
+    .voice-caption {font-size:.63rem}
+    .voice-controls button {justify-content:center;flex:1 1 auto}
+    .voice-stage video {width:90px}
+}
+@media(prefers-reduced-motion:reduce) { .voice-remaining {transition:none} }

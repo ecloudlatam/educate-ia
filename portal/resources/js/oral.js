@@ -1,3 +1,4 @@
+import { voiceStage } from './voice-stage.js';
 import { Conversation } from '@elevenlabs/client';
 import { FaceLivenessDetectorCore } from '@aws-amplify/ui-react-liveness';
 import '@aws-amplify/ui-react/styles.css';
@@ -9,7 +10,6 @@ export function mountExam() {
     const verify = exam.querySelector('#verify');
     const next = exam.querySelector('#next');
     const status = exam.querySelector('#status');
-    const timer = exam.querySelector('#timer');
     const question = exam.querySelector('#question');
     const warning = exam.querySelector('#warning');
     const video = exam.querySelector('video');
@@ -21,6 +21,7 @@ export function mountExam() {
     let countdown;
     let state;
     let completed = false;
+    const stage = voiceStage(exam, () => conversation);
 
     async function api(path, data) {
         const response = await fetch(exam.dataset.base + '/' + path, {
@@ -49,6 +50,7 @@ export function mountExam() {
         clearTimeout(presenceTimer);
         stream?.getTracks().forEach((track) => track.stop());
         video.srcObject = null;
+        video.classList.remove('live');
     }
 
     function cameraLost() {
@@ -96,11 +98,12 @@ export function mountExam() {
         if (state.finished) {
             question.textContent = 'Examen finalizado';
             next.hidden = true;
-            timer.textContent = '';
+            stage.set('finished', Number(exam.querySelector('.voice-stage').dataset.total));
             stopCamera();
             return;
         }
-        question.textContent = 'Pregunta ' + (state.position + 1) + ' de ' + state.total;
+        stage.set(state.deadline ? 'waiting' : 'ready', state.position + 1);
+        question.textContent = state.deadline ? state.question : '¿Listo para escuchar la pregunta?';
         next.textContent = 'Escuchar pregunta';
         next.hidden = Boolean(state.deadline);
         next.disabled = false;
@@ -108,9 +111,12 @@ export function mountExam() {
 
     async function openCamera() {
         const current = await api('state');
-        exam.querySelector('#session').hidden = false;
-        renderState(current);
-        if (completed) return;
+        if (current.finished) {
+            exam.querySelector('#intro').hidden = verify.hidden = true;
+            exam.querySelector('#session').hidden = false;
+            renderState(current);
+            return;
+        }
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         const track = stream.getVideoTracks()[0];
         track.onended = cameraLost;
@@ -118,6 +124,10 @@ export function mountExam() {
             if (track.muted && stream?.getVideoTracks()[0] === track) cameraLost();
         }, 1500);
         video.srcObject = stream;
+        video.classList.add('live');
+        exam.querySelector('#intro').hidden = true;
+        exam.querySelector('#session').hidden = false;
+        renderState(current);
         warning.textContent = '';
         if (!presenceTimer) presenceTimer = setTimeout(checkPresence, 1000);
         verify.hidden = true;
@@ -176,12 +186,14 @@ export function mountExam() {
 
     function runClock(current) {
         clearInterval(countdown);
+        stage.set(conversation ? 'answering' : 'waiting', current.position + 1);
         const end = performance.now() + Math.max(0, current.deadline - current.serverTime) * 1000;
         const tick = async () => {
             const remaining = Math.max(0, Math.ceil((end - performance.now()) / 1000));
-            timer.textContent = remaining + ' s';
+            stage.time(remaining);
             if (remaining > 0) return;
             clearInterval(countdown);
+            stage.set('changing');
             const active = conversation;
             conversation = undefined;
             active?.setMicMuted(true);
@@ -204,6 +216,7 @@ export function mountExam() {
     next.onclick = async () => {
         if (!stream?.active) return;
         next.disabled = true;
+        stage.set('connecting', state.position + 1);
         status.textContent = 'Conectando con el agente…';
         let spoke = false;
         let ended = false;
@@ -219,13 +232,21 @@ export function mountExam() {
                 dynamicVariables: { oral_binding: binding },
                 overrides: { agent: { firstMessage: state.question } },
                 onModeChange: ({ mode }) => {
-                    if (mode === 'speaking') spoke = true;
+                    if (mode === 'speaking' && !spoke) {
+                        spoke = true;
+                        stage.set('speaking');
+                        question.textContent = state.question;
+                        status.textContent = 'El minuto empieza al terminar la lectura.';
+                    }
                     if (spoke && mode === 'listening') resolvePlayback(true);
                 },
                 onDisconnect: () => {
                     ended = true;
                     resolvePlayback(false);
-                    if (started && conversation) status.textContent = 'La llamada se desconectó. El turno conserva su plazo.';
+                    if (started && conversation && state.position === position) {
+                        stage.set('waiting');
+                        status.textContent = 'La llamada se desconectó. El turno conserva su plazo.';
+                    }
                 },
             });
             conversation.setMicMuted(true);
@@ -245,6 +266,7 @@ export function mountExam() {
         } catch (error) {
             if (conversation) await conversation.endSession().catch(() => {});
             conversation = undefined;
+            stage.set('error');
             showError(error);
             next.disabled = false;
         }

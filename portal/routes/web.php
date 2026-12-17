@@ -44,6 +44,11 @@ Route::prefix('practica/{token}')->controller(PracticeController::class)->group(
     Route::post('/', 'enter')->middleware('throttle:6,1,cedula')->block(15, 15);
 });
 
+Route::prefix('practica/{token}/ensayo')->controller(RehearsalController::class)->group(function () {
+    Route::get('/', 'demo')->name('practice.demo');
+    Route::post('/voz', 'demoVoice')->middleware('throttle:6,1,practice-demo')->name('practice.demo.voice');
+});
+
 Route::middleware(['auth', 'can:exams.manage'])->prefix('evaluaciones/{exam}/simular')->controller(RehearsalController::class)->group(function () {
     Route::get('/', 'show')->name('rehearsal.show');
     Route::post('/voz', 'voice')->middleware('throttle:45,1,rehearsal')->name('rehearsal.voice');

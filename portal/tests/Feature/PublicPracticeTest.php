@@ -41,6 +41,27 @@ class PublicPracticeTest extends TestCase
         return DB::table('exams')->insertGetId(['institution_id' => $user->institution_id, 'user_id' => $user->id, 'title' => 'Biología', 'scenario' => 'Consulta', 'questions' => '["¿Qué es ADN?"]', 'syllabus' => 'Genes', 'rubric' => 'Precisión']);
     }
 
+    public function test_public_rehearsal_has_no_exam_content_or_attempt_and_requires_active_link(): void
+    {
+        $teacher = $this->member($this->institution());
+        $url = (new Practices($teacher))->publish($this->exam($teacher), 1);
+        config(['exam.internal_token' => 'test']);
+        Http::preventStrayRequests();
+        Http::fake(['*/session' => Http::response(['signed_url' => 'wss://demo'])]);
+        $this->withoutVite()->get($url)->assertOk()->assertSee('Probar llamada')->assertSee('Evaluación oficial');
+        $this->get($url.'/ensayo')->assertOk()->assertSee('Sin calificación')->assertSee('01:00')
+            ->assertSee('voice-stage')->assertDontSee('Precisión')->assertDontSee('ADN')->assertDontSee('Genes')
+            ->assertSee('data-demo="1"', false);
+        $this->postJson($url.'/ensayo/voz')->assertOk()->assertJsonPath('signed_url', 'wss://demo');
+        foreach (['attempts', 'students', 'answers'] as $table) {
+            $this->assertDatabaseCount($table, 0);
+        }
+        $this->travel(61)->minutes();
+        $this->get($url.'/ensayo')->assertGone();
+        $this->postJson($url.'/ensayo/voz')->assertGone();
+        Http::assertSentCount(1);
+    }
+
     public function test_reusable_link_binds_independent_attempts_and_expires(): void
     {
         $this->freezeTime();
@@ -122,6 +143,6 @@ class PublicPracticeTest extends TestCase
     {
         config(['exam.llama_key' => 'test']);
         Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
-        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?",app(Questionnaire::class)->result('job'));
+        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?", app(Questionnaire::class)->result('job'));
     }
 }
