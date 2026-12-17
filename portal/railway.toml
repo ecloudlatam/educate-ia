@@ -1,0 +1,6 @@
+[build]
+builder = "DOCKERFILE"
+
+[deploy]
+preDeployCommand = ["php artisan migrate --force"]
+healthcheckPath = "/up"

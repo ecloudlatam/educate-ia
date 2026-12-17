@@ -40,9 +40,17 @@ Ejecuta las migraciones al actualizar una instalación existente. Estas crean lo
 
 Crea tres servicios desde el mismo repositorio, cada uno con la raíz de la tabla. Railway detecta el `Dockerfile` de cada raíz. Usa los archivos Compose para desarrollo local.
 
-- **portal**. Publica solo este servicio. Configura `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY`, `APP_URL` con el dominio HTTPS, `SESSION_SECURE_COOKIE=true`, `DB_CONNECTION=pgsql` y `DB_URL` con la URL del servicio PostgreSQL. Monta un volumen en `/app/storage/app/private` para las fotos de referencia. Configura `php artisan migrate --force` como comando previo al despliegue. Ruta de salud `/up`.
+- **portal**. Publica solo este servicio. Configura `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY`, `APP_URL` con el dominio HTTPS, `SESSION_SECURE_COOKIE=true`, `DB_CONNECTION=pgsql` y `DB_URL` con la URL del servicio PostgreSQL. Monta un volumen en `/app/storage/app/private` para las fotos de referencia. El contenedor aplica `php artisan migrate --force` al iniciar. Ruta de salud `/up`.
 - **agents** y **vision**. Usa la red privada de Railway. Configura `HOST=::` y `PORT=8000` en ambos y añade las variables que indica el README de cada servicio.
 - **Conexión interna**. En el portal configura `AGENTS_URL=http://agents.railway.internal:8000`, `VISION_URL=http://vision.railway.internal:8000` y el mismo `INTERNAL_API_TOKEN` de los servicios Python. Ajusta los nombres al dominio privado real de cada servicio.
 - **Primera cuenta**. Ejecuta `php artisan educa:superuser "Nombre" admin@example.com` en una sesión del contenedor del portal.
 
 [Dockerfiles en Railway](https://docs.railway.com/builds/dockerfiles) · [Red privada en Railway](https://docs.railway.com/private-networking)
+
+Para desplegar las carpetas directamente con el CLI, primero vincula el proyecto y el entorno de Railway. Luego pasa cada carpeta como raíz del archivo de despliegue. Ajusta los nombres si los servicios se crearon con otros nombres.
+
+```sh
+railway up ./portal --path-as-root --service educate-ia
+railway up ./agents --path-as-root --service agents
+railway up ./vision --path-as-root --service vision
+```

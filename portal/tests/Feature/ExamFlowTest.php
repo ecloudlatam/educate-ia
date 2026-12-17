@@ -171,6 +171,21 @@ class ExamFlowTest extends TestCase
         $this->assertDatabaseCount('camera_warnings', 1);
     }
 
+    public function test_console_publishes_agent_through_the_private_service(): void
+    {
+        config(['exam.internal_token' => 'test-token']);
+        Http::preventStrayRequests();
+        Http::fake(['127.0.0.1:8001/provision' => Http::response(['agent_id' => 'agent_fixture', 'created' => true])]);
+
+        $this->artisan('educa:agent:publish')
+            ->expectsOutput('Agente creado en ElevenLabs.')
+            ->expectsOutput('ELEVENLABS_AGENT_ID=agent_fixture')
+            ->assertSuccessful();
+
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && $request->hasHeader('Authorization', 'Bearer test-token'));
+    }
+
     private function fixtures(): array
     {
         $tenant = DB::table('institutions')->insertGetId(['name' => 'Institución de prueba']);

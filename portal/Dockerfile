@@ -13,6 +13,8 @@ COPY . .
 COPY --from=assets /build/public/build /app/public/build
 RUN mkdir -p bootstrap/cache storage/app/private storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs \
     && composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
-COPY Caddyfile /etc/caddy/Caddyfile
+COPY Caddyfile /etc/frankenphp/Caddyfile
 ENV PORT=8080
 EXPOSE 8080
+
+CMD ["sh", "-ec", "php artisan migrate --force && exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"]

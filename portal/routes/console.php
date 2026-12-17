@@ -2,8 +2,10 @@
 
 use App\Models\User;
 use Illuminate\Foundation\Inspiring;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
 Artisan::command('inspire', function () {
@@ -40,3 +42,39 @@ Artisan::command('educa:superuser {name} {email}', function () {
 
     return 0;
 })->purpose('Crear una cuenta de administración global');
+
+Artisan::command('educa:agent:publish', function () {
+    $token = config('exam.internal_token');
+    if (! $token) {
+        $this->error('Configura INTERNAL_API_TOKEN en el portal y en agents.');
+
+        return 1;
+    }
+
+    try {
+        $response = Http::baseUrl(config('exam.agents_url'))
+            ->withToken($token)->acceptJson()->timeout(25)->post('/provision');
+    } catch (ConnectionException) {
+        $this->error('No se pudo contactar con agents. Revisa AGENTS_URL y el estado del servicio.');
+
+        return 1;
+    }
+
+    $agentId = $response->json('agent_id');
+    if (! $response->successful() || ! is_string($agentId) || ! preg_match('/^[A-Za-z0-9_-]+$/', $agentId)) {
+        $detail = $response->json('detail');
+        $this->error(is_string($detail) ? $detail : 'No se pudo crear el agente.');
+
+        return 1;
+    }
+
+    if ($response->json('created') === true) {
+        $this->info('Agente creado en ElevenLabs.');
+        $this->line('Guarda este valor en las variables del servicio agents para activarlo:');
+    } else {
+        $this->info('El servicio agents ya tiene un agente configurado.');
+    }
+    $this->line('ELEVENLABS_AGENT_ID='.$agentId);
+
+    return 0;
+})->purpose('Crear el agente privado para la evaluación oral en ElevenLabs');
