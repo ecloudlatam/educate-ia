@@ -6,6 +6,7 @@ use App\Filament\Academic\Links;
 use App\Models\User;
 use App\Services\Practices;
 use App\Services\Questionnaire;
+use App\Services\TeachingExamples;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
@@ -97,16 +98,21 @@ class Workspace extends Page
         if (auth()->user()->role === 'superuser' || ! auth()->user()->can('exams.manage') || (auth()->user()->role === 'representative' && static::class === self::class)) {
             return [];
         }
-        $fields = [TextInput::make('title')->label('Título de la evaluación')->required()->maxLength(150),
-            Textarea::make('syllabus')->label('Temario')->required()->maxLength(4000)];
+        $help = [
+            'scenario' => 'Describe la situación y el objetivo que verá el participante antes de responder.',
+            'questions' => 'Una pregunta por línea, sin respuestas. ElevenLabs las leerá en este orden. Hay 60 segundos para responder cada una.',
+            'rubric' => 'Indica cómo calificar las respuestas sobre 100. Solo se muestra a quien revisa la evaluación.',
+        ];
+        $fields = [TeachingExamples::selector('exam'), TextInput::make('title')->label('Título de la evaluación')->helperText('Aparece al abrir el enlace público y en el historial. Incluye materia y tema.')->placeholder('Ciencias · El ciclo del agua')->required()->maxLength(150),
+            Textarea::make('syllabus')->label('Temario')->helperText('Enumera los contenidos que se evaluarán. Usa esta guía para elegir las preguntas.')->placeholder('Evaporación, condensación y lluvia.')->required()->maxLength(4000)];
         foreach (['scenario' => 'Escenario', 'questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
-            $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->searchable()
+            $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->helperText('Opcional. Copia el contenido guardado al campo siguiente. Puedes adaptarlo sin cambiar el original.')->searchable()
                 ->options(fn () => $this->library()->materials($key)->whereNull('parse_job')->where('body', '!=', '')->pluck('title', 'id'))
                 ->dehydrated(false)->live()->afterStateUpdated(fn (Set $set, $state) => $set($key, $state ? $this->library()->materials($key)->where('id', $state)->value('body') : ''));
-            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
+            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
         }
 
-        return [Action::make('createExam')->label('Crear evaluación')->form($fields)->action(function (array $data) {
+        return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->action(function (array $data) {
             $this->library();
             $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
             DB::table('exams')->insert([...$data, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
@@ -116,7 +122,7 @@ class Workspace extends Page
     public function publishAction(): Action
     {
         return Action::make('publish')->label('Generar enlace público')->form([
-            TextInput::make('hours')->label('Duración en horas')->integer()->minValue(1)->maxValue(8760)->default(24)->required(),
+            TextInput::make('hours')->label('Duración en horas')->helperText('El plazo empieza al crear el enlace. Durante ese tiempo pueden entrar varias personas.')->integer()->minValue(1)->maxValue(8760)->default(24)->required(),
         ])->action(function (array $arguments, array $data) {
             $this->library()->publish($arguments['id'], $data['hours']);
             $this->redirect(Links::getUrl(panel: auth()->user()->role));

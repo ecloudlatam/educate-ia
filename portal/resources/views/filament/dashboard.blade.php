@@ -5,6 +5,10 @@
     <x-slot name="heading">{{ $exam->title }}</x-slot>
     <x-slot name="description">{{ $exam->name }} · {{ count(json_decode($exam->questions)) }} preguntas</x-slot>
     <x-slot name="headerEnd">{{ ($this->publishAction)(['id'=>$exam->id]) }}</x-slot>
+    <div class="flex flex-wrap gap-3 pb-4">
+        <x-filament::button tag="a" icon="heroicon-o-phone" :href="route('rehearsal.show', $exam->id).'#llamada'">Probar llamada</x-filament::button>
+        <x-filament::button tag="a" color="gray" icon="heroicon-o-play" :href="route('rehearsal.show', $exam->id)">Simular evaluación</x-filament::button>
+    </div>
     <details>
         <summary>Ver temario, escenario, preguntas y rúbrica</summary>
         <div class="space-y-3 py-3">

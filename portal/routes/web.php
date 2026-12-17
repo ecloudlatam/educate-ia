@@ -3,6 +3,7 @@
 use App\Http\Controllers\AdministrationController;
 use App\Http\Controllers\ExamController;
 use App\Http\Controllers\PracticeController;
+use App\Http\Controllers\RehearsalController;
 use App\Http\Controllers\RepresentativeInvitationController;
 use App\Http\Controllers\TeacherController;
 use Illuminate\Support\Facades\Route;
@@ -41,4 +42,9 @@ Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {
 Route::prefix('practica/{token}')->controller(PracticeController::class)->group(function () {
     Route::get('/', 'show')->name('practice.show');
     Route::post('/', 'enter')->middleware('throttle:6,1,cedula')->block(15, 15);
+});
+
+Route::middleware(['auth', 'can:exams.manage'])->prefix('evaluaciones/{exam}/simular')->controller(RehearsalController::class)->group(function () {
+    Route::get('/', 'show')->name('rehearsal.show');
+    Route::post('/voz', 'voice')->middleware('throttle:45,1,rehearsal')->name('rehearsal.voice');
 });
