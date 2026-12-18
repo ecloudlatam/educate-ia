@@ -101,6 +101,42 @@ class BookGraphAndApiConsumptionTest extends TestCase
                     'candidates' => [[
                         'content' => ['parts' => [[
                             'text' => json_encode([
+                                'subject_area' => 'Biología Celular · Bioenergética y Membrana',
+                                'content_summary' => 'Aborda la función energética de la mitocondria y la permeabilidad selectiva de la bicapa fosfolipídica.',
+                                'excluded_editorial_notes' => ['Portada y preliminares'],
+                                'learning_objectives' => ['Explicar la síntesis de ATP', 'Analizar la función de los fosfolípidos'],
+                                'assignments' => [
+                                    [
+                                        'question_type' => 'multiple_choice',
+                                        'focus_topics' => ['Producción de ATP en mitocondria'],
+                                        'cognitive_level' => 'Comprensión',
+                                        'target_pages' => [1],
+                                        'guidance' => 'Contextualizar el proceso energético celular.',
+                                    ],
+                                    [
+                                        'question_type' => 'true_false',
+                                        'focus_topics' => ['Bicapa fosfolipídica selectiva'],
+                                        'cognitive_level' => 'Análisis',
+                                        'target_pages' => [2],
+                                        'guidance' => 'Evaluar la función de la membrana plasmática.',
+                                    ],
+                                    [
+                                        'question_type' => 'image_choice',
+                                        'focus_topics' => ['Identificación de la mitocondria'],
+                                        'cognitive_level' => 'Reconocimiento visual',
+                                        'target_pages' => [1],
+                                        'guidance' => 'Usar el diagrama celular real.',
+                                    ],
+                                ],
+                            ], JSON_UNESCAPED_UNICODE),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 310, 'candidatesTokenCount' => 120, 'totalTokenCount' => 430],
+                ])
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
                                 'items' => [[
                                     'topic' => 'Producción de ATP',
                                     'page_ref' => 1,
@@ -237,13 +273,20 @@ class BookGraphAndApiConsumptionTest extends TestCase
 
         $this->assertDatabaseHas('exams', ['title' => 'Evaluación Oficial · Capítulo 1', 'group_id' => $groupId]);
 
-        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 4 Gemini nodes = 5 logs)
-        $this->assertDatabaseCount('api_consumptions', 5);
+        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 1 Exam Planner + 4 Gemini nodes = 6 logs)
+        $this->assertDatabaseCount('api_consumptions', 6);
         $this->assertDatabaseHas('api_consumptions', [
             'provider' => 'llamaparse',
             'group_id' => $groupId,
             'credits_used' => 9, // 3 valid pages * 3 credits (cost_effective)
         ]);
+        $this->assertDatabaseHas('api_consumptions', [
+            'provider' => 'gemini',
+            'extracted_type' => 'Nodo grafo: Arquitecto de Examen',
+            'total_tokens' => 430,
+        ]);
+        $details = json_decode((string) $generatedQuestionnaire->details, true);
+        $this->assertSame('Biología Celular · Bioenergética y Membrana', $details['exam_plan']['subject_area'] ?? null);
         $this->assertDatabaseHas('api_consumptions', [
             'provider' => 'gemini',
             'group_id' => $groupId,
@@ -385,5 +428,40 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->assertSee('LangGraph · Secuencia lógica')
             ->mountAction('langgraphTopology')
             ->assertSee('educa_question_graph');
+    }
+
+    public function test_book_indexer_excludes_editorial_front_matter_and_toc_pages_from_slice(): void
+    {
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant, 'teacher');
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $teacher->id,
+            'kind' => 'questions',
+            'title' => 'Lengua y Literatura 10',
+            'body' => '',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $indexer = app(\App\Services\BookIndexer::class);
+        $indexer->indexPages($materialId, [
+            ['page' => 2, 'markdown' => "# Créditos\nISBN 978-9942-00-000-0. Derechos reservados. Prohibida su reproducción."],
+            ['page' => 5, 'markdown' => "# Conoce tu libro\nEl Portafolio Mentor desarrollado por Maya Ediciones incluye libros de texto oficiales con respuestas, soporte técnico permanente y chatbot."],
+            ['page' => 6, 'markdown' => "# Tabla de contenidos\nUnidad 1 Comunicación oral ...... 10\nUnidad 2 Lectura crítica ...... 34\nUnidad 3 Escritura académica ...... 62\nUnidad 4 Literatura latinoamericana ...... 90\nUnidad 5 Ortografía avanzada ...... 118"],
+            ['page' => 10, 'markdown' => "# Unidad 1: La comunicación oral y la argumentación\nLa argumentación oral consiste en defender una tesis mediante razones verificables, evidencias y respeto a la audiencia."],
+        ]);
+
+        $options = $indexer->sectionOptions($materialId);
+        $joinedOptions = implode(' | ', $options);
+        $this->assertStringContainsString('Unidad 1: La comunicación oral', $joinedOptions);
+        $this->assertStringNotContainsString('Conoce tu libro', $joinedOptions);
+        $this->assertStringNotContainsString('Tabla de contenidos', $joinedOptions);
+
+        $slice = $indexer->slice($materialId);
+        $this->assertSame(10, $slice['page_start']);
+        $this->assertStringContainsString('argumentación oral', $slice['text']);
+        $this->assertStringNotContainsString('Portafolio Mentor', $slice['text']);
+        $this->assertStringNotContainsString('ISBN', $slice['text']);
     }
 }

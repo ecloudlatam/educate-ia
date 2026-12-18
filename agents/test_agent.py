@@ -48,6 +48,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         drawable = question_graph.graph.get_graph()
         expected_nodes = {
             "index_slice",
+            "plan_exam",
             "node_multiple_choice",
             "node_open_ended",
             "node_true_false",
@@ -61,26 +62,79 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         }
         self.assertTrue(expected_nodes.issubset(set(drawable.nodes.keys())))
         mermaid = drawable.draw_mermaid()
+        self.assertIn("plan_exam", mermaid)
         self.assertIn("node_multiple_choice", mermaid)
         self.assertIn("node_image_choice", mermaid)
         self.assertIn("compile_material", mermaid)
 
+    def test_index_slice_filters_editorial_front_matter_when_academic_content_exists(self):
+        raw = (
+            "[Página 5 [Introducción / Preliminares]]\n"
+            "Portafolio Mentor desarrollado por Maya Ediciones incluye libros de texto oficiales con respuestas y soporte técnico permanente y chatbot.\n\n"
+            "[Página 6 [Conoce tu libro]]\n"
+            "Página de entrada de bloque: Evaluación diagnóstica y Apertura de unidad.\n\n"
+            "[Página 12 [Unidad 1: Comunicación Oral]]\n"
+            "La argumentación oral requiere tesis clara, evidencias verificables y contraargumentación respetuosa."
+        )
+        cleaned, removed = question_graph._clean_and_sample_excerpt(raw, 52000)
+        self.assertEqual(removed, 2)
+        self.assertNotIn("Portafolio Mentor", cleaned)
+        self.assertNotIn("Página de entrada de bloque", cleaned)
+        self.assertIn("argumentación oral", cleaned)
+
     @patch("question_graph._build_llm")
     async def test_langgraph_executes_parallel_question_nodes_and_scenario_with_tokens(self, build_llm):
+        captured_prompts = []
+
         def make_structured_mock(schema_cls, include_raw=True):
             runner = MagicMock()
             raw_msg = MagicMock()
             raw_msg.usage_metadata = {"input_tokens": 300, "output_tokens": 80, "total_tokens": 380}
 
-            if schema_cls is question_graph.GeneratedTextBatch:
+            if schema_cls is question_graph.ExamBlueprint:
+                parsed = question_graph.ExamBlueprint(
+                    subject_area="Biología Celular · Bioenergética",
+                    content_summary="Estudia cómo la mitocondria produce ATP y el rol de la membrana plasmática.",
+                    excluded_editorial_notes=["Portafolio Mentor / Maya Ediciones"],
+                    learning_objectives=["Explicar la síntesis de ATP"],
+                    assignments=[
+                        question_graph.NodeAssignment(
+                            question_type="multiple_choice",
+                            focus_topics=["Respiración celular y ATP"],
+                            cognitive_level="Comprensión",
+                            target_pages=[1],
+                            guidance="Contextualizar el rol energético celular.",
+                        ),
+                        question_graph.NodeAssignment(
+                            question_type="true_false",
+                            focus_topics=["Permeabilidad selectiva de la membrana"],
+                            cognitive_level="Análisis",
+                            target_pages=[2],
+                            guidance="Incluir afirmaciones conceptuales precisas.",
+                        ),
+                        question_graph.NodeAssignment(
+                            question_type="image_choice",
+                            focus_topics=["Morfología mitocondrial"],
+                            cognitive_level="Identificación visual",
+                            target_pages=[1],
+                            guidance="Usar solo diagramas celulares.",
+                        ),
+                    ],
+                )
+            elif schema_cls is question_graph.GeneratedTextBatch:
+                idx = len(captured_prompts)
                 parsed = question_graph.GeneratedTextBatch(
                     items=[
                         question_graph.GeneratedTextQuestion(
-                            topic="Mitocondria",
+                            topic=f"Tema celular {idx}",
                             page_ref=1,
-                            compiled_question="¿Qué produce la mitocondria? A) ATP | B) ADN | C) Agua | D) Sal",
-                            compiled_answer="A) ATP (pág. 1)",
-                            options=["A) ATP", "B) ADN", "C) Agua", "D) Sal"],
+                            compiled_question=(
+                                "¿Qué orgánulo sintetiza ATP mediante respiración celular? A) Mitocondria | B) Ribosoma | C) Lisosoma | D) Núcleo"
+                                if idx == 0
+                                else "Verdadero o falso: La bicapa fosfolipídica regula de forma selectiva el paso de sustancias."
+                            ),
+                            compiled_answer="A) Mitocondria (pág. 1)" if idx == 0 else "Verdadero (pág. 2)",
+                            options=["A) Mitocondria", "B) Ribosoma", "C) Lisosoma", "D) Núcleo"] if idx == 0 else [],
                         )
                     ]
                 )
@@ -101,7 +155,12 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
                     goal="Identificar producción de ATP.",
                 )
 
-            runner.ainvoke = AsyncMock(return_value={"raw": raw_msg, "parsed": parsed})
+            async def _fake_ainvoke(messages):
+                if schema_cls is question_graph.GeneratedTextBatch:
+                    captured_prompts.append(str(messages[-1].content))
+                return {"raw": raw_msg, "parsed": parsed}
+
+            runner.ainvoke = AsyncMock(side_effect=_fake_ainvoke)
             return runner
 
         fake_llm = MagicMock()
@@ -134,8 +193,12 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
 
         res = await main.run_question_graph(req)
         self.assertTrue(res["langsmith_run_id"])
+        self.assertIsNotNone(res["exam_plan"])
+        self.assertEqual(res["exam_plan"]["subject_area"], "Biología Celular · Bioenergética")
         self.assertEqual(len(res["items"]), 3)
         self.assertIsNotNone(res["scenario"])
-        self.assertEqual(len(res["consumption_logs"]), 4)
-        self.assertEqual(res["total_tokens"], 380 * 4)
+        self.assertEqual(len(res["consumption_logs"]), 5)
+        self.assertEqual(res["total_tokens"], 380 * 5)
         self.assertIn("[X] IMG_1", res["compiled_expected"])
+        self.assertTrue(any("SUBTEMAS EXCLUSIVOS ASIGNADOS A ESTE NODO" in p for p in captured_prompts))
+        self.assertTrue(any("PROHIBIDO contenido editorial" in p for p in captured_prompts))

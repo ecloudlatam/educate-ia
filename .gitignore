@@ -36,5 +36,6 @@ Thumbs.db
 /portal/.cursor/
 __pycache__/
 .venv/
+.langgraph_api/
 /portal/public/css/filament/
 /portal/public/js/filament/

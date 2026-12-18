@@ -27,7 +27,10 @@ El grafo de generación de preguntas por capítulos (`educa_question_graph`) est
 2. Para abrir e inspeccionar visualmente todos los nodos y estados del grafo en **LangSmith / LangGraph Studio**, instala el CLI y levanta el servidor de desarrollo:
 
 ```sh
-pip install -U "langgraph-cli[inmem]" -r agents/requirements.txt
+cd agents
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -U -r requirements-dev.txt
 langgraph dev
 ```
 

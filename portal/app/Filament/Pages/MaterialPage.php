@@ -257,9 +257,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     Select::make('tier')
                         ->label('Modo de extracción LlamaParse')
                         ->options([
-                            'cost_effective' => 'Económico con tablas (3 créd./pág. · recomendado para libros de 300–1 200 págs.)',
+                            'cost_effective' => 'Económico con tablas (3 créd./pág. · recomendado para libros escolares y universitarios)',
                             'agentic' => 'Agéntico avanzado (10 créd./pág. · escaneos complejos o ecuaciones densas)',
-                            'fast' => 'Texto rápido (1 créd./pág. · sin modelo visual)',
                         ])
                         ->default((string) config('exam.llama_tier', 'cost_effective'))
                         ->required(),

@@ -239,6 +239,7 @@ class QuestionGraph
         $expected = implode("\n", $expectedLines);
         $traces = is_array($payload['traces'] ?? null) ? $payload['traces'] : [];
         $totalTokens = (int) ($payload['total_tokens'] ?? 0);
+        $examPlan = is_array($payload['exam_plan'] ?? null) ? $payload['exam_plan'] : null;
 
         $newMaterialId = $this->persistGeneratedQuestionnaire(
             institutionId: (int) $config['institution_id'],
@@ -256,6 +257,7 @@ class QuestionGraph
             totalTokens: $totalTokens,
             langsmithRunId: $runId,
             langsmithProject: (string) ($payload['langsmith_project'] ?? 'educate-ia'),
+            examPlan: $examPlan,
         );
 
         $scenarioMaterialId = null;
@@ -317,14 +319,16 @@ class QuestionGraph
             'page_start' => $slice['page_start'],
             'page_end' => $slice['page_end'],
             'sections' => $slice['sections'],
+            'section_titles' => $sectionTitles,
             'context_excerpt' => $contextExcerpt,
             'images' => $slice['images'],
+            'exam_plan' => null,
             'items' => [],
             'covered_topics' => [],
             'total_tokens' => 0,
             'traces' => [[
                 'node' => 'index_slice',
-                'label' => 'Nodo PageIndex (Recorte SQL)',
+                'label' => 'Nodo PageIndex (Recorte SQL limpio)',
                 'status' => 'succeeded',
                 'pages' => "{$slice['page_start']}–{$slice['page_end']}",
                 'chunks' => count($slice['chunks']),
@@ -332,6 +336,8 @@ class QuestionGraph
                 'tokens' => 0,
             ]],
         ];
+
+        $this->executeExamPlannerNode($state, $selectedTypes, $perType);
 
         foreach ($selectedTypes as $type) {
             if (count($state['items']) >= 30) {
@@ -349,7 +355,24 @@ class QuestionGraph
             throw new \RuntimeException('Ningún nodo del grafo pudo generar preguntas válidas. Revisa Consumo API.');
         }
 
-        $items = array_slice($state['items'], 0, 30);
+        $deduped = [];
+        $seenStems = [];
+        foreach ($state['items'] as $item) {
+            $stemKey = mb_substr(
+                trim((string) preg_replace('/[^a-z0-9áéíóúñ]+/u', ' ', mb_strtolower((string) ($item['compiled_question'] ?? '')))),
+                0,
+                110
+            );
+            if ($stemKey !== '' && isset($seenStems[$stemKey])) {
+                continue;
+            }
+            if ($stemKey !== '') {
+                $seenStems[$stemKey] = true;
+            }
+            $deduped[] = $item;
+        }
+
+        $items = array_slice($deduped, 0, 30);
         $compiledLines = [];
         $expectedLines = [];
         foreach ($items as $item) {
@@ -374,6 +397,7 @@ class QuestionGraph
             totalTokens: $state['total_tokens'],
             langsmithRunId: null,
             langsmithProject: null,
+            examPlan: is_array($state['exam_plan'] ?? null) ? $state['exam_plan'] : null,
         );
 
         $scenarioMaterialId = null;
@@ -414,6 +438,7 @@ class QuestionGraph
         int $totalTokens,
         ?string $langsmithRunId,
         ?string $langsmithProject,
+        ?array $examPlan = null,
     ): int {
         $referenceDoc = mb_strlen($slice['text']) > 60000
             ? mb_substr($slice['text'], 0, 60000)
@@ -436,6 +461,7 @@ class QuestionGraph
                 'source_material_id' => $sourceId,
                 'page_range' => [$slice['page_start'], $slice['page_end']],
                 'sections' => $sectionTitles,
+                'exam_plan' => $examPlan,
                 'langsmith_run_id' => $langsmithRunId,
                 'langsmith_project' => $langsmithProject,
                 'graph_items' => $items,
@@ -487,36 +513,212 @@ class QuestionGraph
     }
 
     /**
+     * Nodo Arquitecto de Examen: comprende el núcleo temático real, descarta preliminares editoriales
+     * y reparte subtemas exclusivos a cada nodo generador.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  list<string>  $selectedTypes
+     */
+    private function executeExamPlannerNode(array &$state, array $selectedTypes, int $perType): void
+    {
+        $nodesDesc = implode("\n", array_map(
+            fn (string $t): string => "- `{$t}` (".(self::QUESTION_TYPES[$t] ?? $t)."): {$perType} pregunta(s)",
+            $selectedTypes
+        ));
+        $sections = is_array($state['section_titles'] ?? null) ? $state['section_titles'] : [];
+        $sectionsLine = $sections !== []
+            ? implode(', ', array_slice($sections, 0, 12))
+            : "Páginas {$state['page_start']}–{$state['page_end']}";
+        $excerpt = mb_substr((string) $state['context_excerpt'], 0, 36000);
+
+        $prompt = <<<PROMPT
+Actúas como el Arquitecto de Evaluaciones Académicas antes de generar preguntas.
+Documento fuente: "{$state['source_title']}" (páginas {$state['page_start']} a {$state['page_end']}).
+Secciones detectadas: {$sectionsLine}.
+
+Nodos que van a redactar preguntas:
+{$nodesDesc}
+
+Instrucciones obligatorias:
+1. Identifica el área disciplinar real y redacta un `content_summary` claro explicando los conceptos sustantivos que enseña el texto.
+2. Detecta y lista en `excluded_editorial_notes` todo contenido editorial o meta-libro que NO debe evaluarse (editorial, portafolios comerciales como Portafolio Mentor/Maya Ediciones, portada, créditos, ISBN, índice, guía "Conoce tu libro", nombres de secciones como "Apertura de unidad" o "Página de entrada de bloque").
+3. Crea exactamente UNA asignación en `assignments` por cada `question_type` listado arriba, con `focus_topics` COMPLETAMENTE DISTINTOS entre nodos (cero duplicación).
+4. En `guidance`, indica cómo contextualizar las preguntas para que se entiendan por sí solas (nunca "¿qué dice la página X?").
+
+FRAGMENTOS RECUPERADOS:
+{$excerpt}
+PROMPT;
+
+        $schema = [
+            'type' => 'OBJECT',
+            'required' => ['subject_area', 'content_summary', 'assignments'],
+            'properties' => [
+                'subject_area' => ['type' => 'STRING'],
+                'content_summary' => ['type' => 'STRING'],
+                'excluded_editorial_notes' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING']],
+                'learning_objectives' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING']],
+                'assignments' => [
+                    'type' => 'ARRAY',
+                    'items' => [
+                        'type' => 'OBJECT',
+                        'required' => ['question_type', 'focus_topics'],
+                        'properties' => [
+                            'question_type' => ['type' => 'STRING'],
+                            'focus_topics' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING']],
+                            'cognitive_level' => ['type' => 'STRING'],
+                            'target_pages' => ['type' => 'ARRAY', 'items' => ['type' => 'INTEGER']],
+                            'guidance' => ['type' => 'STRING'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        try {
+            $res = $this->gemini->generateJson([
+                'system' => 'Eres un Arquitecto de Evaluaciones Académicas riguroso. Diseña planes conceptuales sin contenido editorial ni repetición de temas. Responde solo en JSON válido en español.',
+                'prompt' => $prompt,
+                'schema' => $schema,
+                'extracted_type' => 'Nodo grafo: Arquitecto de Examen',
+                'institution_id' => $state['institution_id'],
+                'group_id' => $state['group_id'],
+                'user_id' => $state['user_id'],
+                'material_id' => $state['source_material_id'],
+            ]);
+        } catch (\Throwable $error) {
+            $state['traces'][] = [
+                'node' => 'plan_exam',
+                'label' => 'Arquitecto de Examen (Planificación)',
+                'status' => 'failed',
+                'tokens' => 0,
+                'error' => $error->getMessage(),
+            ];
+
+            return;
+        }
+
+        $state['total_tokens'] += $res['total_tokens'];
+        $state['exam_plan'] = is_array($res['data'] ?? null) ? $res['data'] : null;
+        $state['traces'][] = [
+            'node' => 'plan_exam',
+            'label' => 'Arquitecto de Examen (Planificación)',
+            'status' => 'succeeded',
+            'subject_area' => (string) ($state['exam_plan']['subject_area'] ?? ''),
+            'assignments' => count(is_array($state['exam_plan']['assignments'] ?? null) ? $state['exam_plan']['assignments'] : []),
+            'tokens' => $res['total_tokens'],
+            'log_id' => $res['log_id'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private function formatPlanDirective(array $state, string $type): string
+    {
+        $plan = is_array($state['exam_plan'] ?? null) ? $state['exam_plan'] : null;
+        if ($plan === null) {
+            return '';
+        }
+
+        $parts = [];
+        $subject = $this->singleLine((string) ($plan['subject_area'] ?? ''), 200);
+        $summary = $this->singleLine((string) ($plan['content_summary'] ?? ''), 700);
+        if ($subject !== '' || $summary !== '') {
+            $parts[] = trim("CONTEXTO DEL EXAMEN (Arquitecto): {$subject}. {$summary}");
+        }
+
+        $objectives = array_values(array_filter(array_map('strval', is_array($plan['learning_objectives'] ?? null) ? $plan['learning_objectives'] : [])));
+        if ($objectives !== []) {
+            $parts[] = 'Objetivos de aprendizaje: '.implode('; ', array_slice($objectives, 0, 5));
+        }
+
+        $excluded = array_values(array_filter(array_map('strval', is_array($plan['excluded_editorial_notes'] ?? null) ? $plan['excluded_editorial_notes'] : [])));
+        if ($excluded !== []) {
+            $parts[] = 'Contenido editorial DESCARTADO (prohibido evaluar): '.implode('; ', array_slice($excluded, 0, 6));
+        }
+
+        $myAssignment = null;
+        $otherTopics = [];
+        foreach (is_array($plan['assignments'] ?? null) ? $plan['assignments'] : [] as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+            if (($entry['question_type'] ?? null) === $type) {
+                $myAssignment = $entry;
+            } else {
+                foreach (is_array($entry['focus_topics'] ?? null) ? $entry['focus_topics'] : [] as $t) {
+                    $topic = trim((string) $t);
+                    if ($topic !== '' && ! in_array($topic, $otherTopics, true)) {
+                        $otherTopics[] = $topic;
+                    }
+                }
+            }
+        }
+
+        if ($myAssignment !== null) {
+            $focus = array_values(array_filter(array_map('strval', is_array($myAssignment['focus_topics'] ?? null) ? $myAssignment['focus_topics'] : [])));
+            $pages = array_values(array_filter(array_map('strval', is_array($myAssignment['target_pages'] ?? null) ? $myAssignment['target_pages'] : [])));
+            $level = trim((string) ($myAssignment['cognitive_level'] ?? ''));
+            $guidance = trim((string) ($myAssignment['guidance'] ?? ''));
+            if ($focus !== []) {
+                $parts[] = 'SUBTEMAS EXCLUSIVOS ASIGNADOS A ESTE NODO: '.implode(' | ', $focus);
+            }
+            if ($level !== '') {
+                $parts[] = "Nivel cognitivo requerido: {$level}";
+            }
+            if ($pages !== []) {
+                $parts[] = 'Páginas prioritarias de contenido real: '.implode(', ', $pages);
+            }
+            if ($guidance !== '') {
+                $parts[] = "Guía de redacción contextualizada: {$guidance}";
+            }
+        }
+
+        if ($otherTopics !== []) {
+            $parts[] = 'TEMAS RESERVADOS PARA OTROS NODOS (NO repetir): '.implode(' | ', array_slice($otherTopics, 0, 18));
+        }
+
+        return implode("\n", $parts);
+    }
+
+    /**
      * @param  array<string, mixed>  $state
      */
     private function executeTextQuestionNode(array &$state, string $type, int $count): void
     {
         $typeLabel = self::QUESTION_TYPES[$type] ?? $type;
+        $planBlock = $this->formatPlanDirective($state, $type);
+        $planPrefix = $planBlock !== '' ? "{$planBlock}\n\n" : '';
         $avoidList = $state['covered_topics'] !== []
-            ? "\nEvita repetir conceptos ya cubiertos:\n- ".implode("\n- ", array_slice($state['covered_topics'], -20))
+            ? "\nEvita repetir conceptos ya cubiertos por nodos previos:\n- ".implode("\n- ", array_slice($state['covered_topics'], -20))
+            : '';
+        $tfBalance = $count >= 2
+            ? ' Como se solicitan 2 o más ítems, EQUILIBRA OBLIGATORIAMENTE las respuestas: incluye al menos una afirmación VERDADERA y al menos una FALSA (alterando un concepto sustancial real).'
             : '';
 
         $typeInstructions = match ($type) {
-            'multiple_choice' => 'Genera preguntas de OPCIÓN MÚLTIPLE con 4 alternativas claras (A, B, C, D) y una sola respuesta correcta respaldada por el texto.',
-            'open_ended' => 'Genera preguntas ABIERTAS analíticas o conceptuales que puedan responderse en 60 segundos y su respuesta esperada.',
-            'true_false' => 'Genera afirmaciones de VERDADERO O FALSO donde el participante deba indicar si es Verdadero o Falso y justificar brevemente.',
-            'fill_blank' => 'Genera enunciados de COMPLETAR usando "_____" en el término clave faltante e indica la palabra o frase exacta en la respuesta.',
-            'matching' => 'Genera ejercicios de UNIR CON LÍNEA / RELACIONAR COLUMNAS con 3 pares numerados (1, 2, 3) y letras desordenadas (a, b, c).',
-            'sequence' => 'Genera ejercicios de SECUENCIA LÓGICA / ORDENAMIENTO presentando 3 o 4 pasos desordenados con letras [A], [B], [C]... para que el estudiante indique el orden correcto.',
-            default => 'Genera preguntas académicas precisas basadas únicamente en el texto.',
+            'multiple_choice' => 'Genera preguntas de OPCIÓN MÚLTIPLE con 4 alternativas claras (A, B, C, D) y una sola respuesta correcta respaldada por el texto. Los 3 distractores deben ser técnicamente plausibles y del mismo dominio conceptual; evalúa comprensión o aplicación real.',
+            'open_ended' => 'Genera preguntas ABIERTAS analíticas, explicativas o de aplicación práctica que puedan responderse en 60 segundos demostrando comprensión real (por qué, cómo o para qué), junto con su respuesta esperada.',
+            'true_false' => 'Genera afirmaciones conceptuales de VERDADERO O FALSO donde el participante indique si es Verdadero o Falso y justifique brevemente con base en el texto.'.$tfBalance,
+            'fill_blank' => 'Genera enunciados de COMPLETAR usando "_____" únicamente en un término o concepto técnico central de la asignatura, con suficiente contexto en la frase para deducirlo sin ambigüedad, e indica el término exacto en la respuesta.',
+            'matching' => 'Genera ejercicios de UNIR CON LÍNEA / RELACIONAR COLUMNAS con 3 pares numerados (1, 2, 3) y letras desordenadas (a, b, c) que relacionen CONCEPTOS, PROCESOS, AUTORES O FENÓMENOS DE LA ASIGNATURA con su definición o ejemplo (NUNCA secciones del libro).',
+            'sequence' => 'Genera ejercicios de SECUENCIA LÓGICA / ORDENAMIENTO presentando 3 o 4 pasos desordenados con letras [A], [B], [C]... de un proceso, método o procedimiento real de la asignatura (NUNCA el orden del índice del libro).',
+            default => 'Genera preguntas académicas conceptuales precisas basadas únicamente en el texto.',
         };
 
         $prompt = <<<PROMPT
 Actúas como el nodo especializado "{$typeLabel}" dentro de un grafo RAG académico.
 Documento fuente: {$state['source_title']} (páginas {$state['page_start']} a {$state['page_end']}).
 
-Instrucción del nodo:
+{$planPrefix}Instrucción del nodo:
 {$typeInstructions}
 Cantidad exacta solicitada: {$count}.
-Reglas estrictas:
-1. Usa ÚNICAMENTE información presente en el fragmento recuperado debajo.
-2. Cada campo `compiled_question` debe caber en UNA SOLA LÍNEA de máximo 440 caracteres.
-3. Cada campo `compiled_answer` debe caber en UNA SOLA LÍNEA con la respuesta correcta y página.
+Reglas estrictas de calidad pedagógica:
+1. Usa ÚNICAMENTE contenido académico real presente en el fragmento recuperado debajo.
+2. PROHIBIDO contenido editorial o meta-libro: nunca preguntes sobre editoriales, marcas o portafolios comerciales (ej. Portafolio Mentor, Maya Ediciones), portada, créditos, índice ni nombres de secciones del libro ("Apertura de unidad", "Evaluación diagnóstica", "Página de entrada de bloque", "Conoce tu libro").
+3. PREGUNTAS AUTOCONTENIDAS: cada enunciado debe explicar claramente el tema o situación evaluada para entenderse por sí solo; nunca preguntes "¿qué dice la página X?" sin contextualizar.
+4. Cada campo `compiled_question` debe caber en UNA SOLA LÍNEA de máximo 440 caracteres.
+5. Cada campo `compiled_answer` debe caber en UNA SOLA LÍNEA con la respuesta correcta, justificación breve y página (pág. N).
 {$avoidList}
 
 FRAGMENTOS RECUPERADOS POR PAGEINDEX:
@@ -663,13 +865,18 @@ PROMPT;
         $effectiveCount = min($count, count($loadedImages));
         $catalog = implode("\n", $catalogLines);
         $excerpt = mb_substr((string) $state['context_excerpt'], 0, 18000);
+        $planBlock = $this->formatPlanDirective($state, 'image_choice');
+        $planPrefix = $planBlock !== '' ? "{$planBlock}\n\n" : '';
 
         $prompt = <<<PROMPT
 Actúas como el nodo visual "{$typeLabel}" del grafo RAG.
-Tienes estas imágenes reales extraídas directamente del PDF original del libro:
+{$planPrefix}Tienes estas imágenes reales extraídas directamente del PDF original del libro:
 {$catalog}
 
 Redacta {$effectiveCount} pregunta(s) del tipo "Seleccione la imagen correcta con una X" basadas en los diagramas reales del libro.
+Reglas estrictas:
+1. DESCARTA portadas, logotipos de editorial, íconos decorativos o banners de sección; evalúa únicamente diagramas, esquemas, gráficos o ilustraciones con valor académico real.
+2. Formula consignas autocontenidas ligadas al contenido conceptual de la asignatura.
 
 CONTEXTO DEL CAPÍTULO:
 {$excerpt}
@@ -786,10 +993,15 @@ PROMPT;
     {
         $topicsSummary = $sectionTitles !== [] ? implode(', ', array_slice($sectionTitles, 0, 8)) : "Páginas {$state['page_start']}–{$state['page_end']}";
         $excerpt = mb_substr((string) $state['context_excerpt'], 0, 16000);
+        $plan = is_array($state['exam_plan'] ?? null) ? $state['exam_plan'] : [];
+        $planSummary = $this->singleLine((string) ($plan['content_summary'] ?? ''), 600);
+        $planLine = $planSummary !== '' ? "Núcleo temático del examen: {$planSummary}\n" : '';
 
         $prompt = <<<PROMPT
 Diseña un escenario práctico de evaluación académica basado en "{$state['source_title']}" ({$topicsSummary}).
-Devuelve `body` y `goal`.
+{$planLine}Reglas:
+1. Plantea un caso realista de la disciplina (rol del estudiante, contexto y problema a resolver). PROHIBIDO hablar de editoriales, portafolios comerciales, índices o estructura del libro.
+2. Devuelve `body` (máx. 1 200 caracteres) y `goal` (objetivo observable, máx. 350 caracteres).
 
 CONTENIDO DE REFERENCIA:
 {$excerpt}

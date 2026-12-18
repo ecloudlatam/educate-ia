@@ -291,7 +291,8 @@ async def run_question_graph(payload: QuestionGraphRequest) -> dict[str, Any]:
         "langsmith_project": os.getenv("LANGSMITH_PROJECT") or "educate-ia",
         "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
         and bool(os.getenv("LANGSMITH_API_KEY")),
-        "items": final_state.get("items") or [],
+        "items": final_state.get("compiled_items") or final_state.get("items") or [],
+        "exam_plan": final_state.get("exam_plan"),
         "scenario": final_state.get("scenario"),
         "compiled_body": final_state.get("compiled_body") or "",
         "compiled_expected": final_state.get("compiled_expected") or "",

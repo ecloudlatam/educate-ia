@@ -188,16 +188,35 @@ class BookIndexer
             ];
         }
 
-        $resolvedStart = $pageStart ?? min(array_map(fn (object $c): int => (int) $c->page_number, $chunks));
-        $resolvedEnd = $pageEnd ?? max(array_map(fn (object $c): int => (int) $c->page_number, $chunks));
+        $filteredChunks = array_values(array_filter(
+            $chunks,
+            fn (object $chunk): bool => ! $this->isEditorialChunk($chunk)
+        ));
+        if ($filteredChunks !== []) {
+            $chunks = $filteredChunks;
+        }
+
+        $chunkPages = array_values(array_unique(array_map(fn (object $c): int => (int) $c->page_number, $chunks)));
+        $resolvedStart = $pageStart ?? min($chunkPages);
+        $resolvedEnd = $pageEnd ?? max($chunkPages);
 
         $images = DB::table('book_images')
             ->where('material_id', $materialId)
-            ->whereBetween('page_number', [$resolvedStart, $resolvedEnd])
+            ->whereIn('page_number', $chunkPages)
             ->orderBy('page_number')
             ->orderBy('id')
             ->get()
             ->all();
+
+        if ($images === []) {
+            $images = DB::table('book_images')
+                ->where('material_id', $materialId)
+                ->whereBetween('page_number', [$resolvedStart, $resolvedEnd])
+                ->orderBy('page_number')
+                ->orderBy('id')
+                ->get()
+                ->all();
+        }
 
         if ($selectedSections->isEmpty()) {
             $selectedSections = DB::table('book_sections')
@@ -205,7 +224,9 @@ class BookIndexer
                 ->where('page_end', '>=', $resolvedStart)
                 ->where('page_start', '<=', $resolvedEnd)
                 ->orderBy('position')
-                ->get();
+                ->get()
+                ->reject(fn (object $s): bool => $this->isEditorialHeading((string) $s->title))
+                ->values();
         }
 
         $formattedBlocks = [];
@@ -239,11 +260,24 @@ class BookIndexer
 
         $options = [];
         foreach ($rows as $row) {
+            if ($this->isEditorialHeading((string) $row->title) && $rows->count() > 1) {
+                continue;
+            }
             $prefix = $row->level > 1 ? '↳ ' : '';
             $pages = $row->page_start === $row->page_end
                 ? "pág. {$row->page_start}"
                 : "págs. {$row->page_start}–{$row->page_end}";
             $options[(int) $row->id] = "{$prefix}{$row->title} ({$pages} · ~{$row->token_estimate} tok)";
+        }
+
+        if ($options === []) {
+            foreach ($rows as $row) {
+                $prefix = $row->level > 1 ? '↳ ' : '';
+                $pages = $row->page_start === $row->page_end
+                    ? "pág. {$row->page_start}"
+                    : "págs. {$row->page_start}–{$row->page_end}";
+                $options[(int) $row->id] = "{$prefix}{$row->title} ({$pages} · ~{$row->token_estimate} tok)";
+            }
         }
 
         return $options;
@@ -335,7 +369,12 @@ class BookIndexer
         if (preg_match('/^(#{1,3})\s+(.{3,160})$/u', $line, $m)) {
             $hashes = strlen($m[1]);
             $cleanTitle = trim($m[2], " *#\t");
-            if ($cleanTitle === '' || preg_match('/^[-:=]+$/', $cleanTitle)) {
+            if (
+                $cleanTitle === ''
+                || preg_match('/^[-:=]+$/', $cleanTitle)
+                || $this->looksLikeTocEntry($cleanTitle)
+                || $this->isEditorialHeading($cleanTitle)
+            ) {
                 return null;
             }
 
@@ -348,13 +387,92 @@ class BookIndexer
         }
 
         if (preg_match('/^\*{0,2}((?:cap[íi]tulo|unidad|m[óo]dulo|parte)\s+(?:[IVXLCDM]+|\d+)[:.\-\s]*[^\n]{0,110})\*{0,2}$/iu', $line, $m)) {
+            $cleanTitle = trim($m[1], " *\t");
+            if ($this->looksLikeTocEntry($cleanTitle) || $this->isEditorialHeading($cleanTitle)) {
+                return null;
+            }
+
             return [
-                'title' => trim($m[1], " *\t"),
+                'title' => $cleanTitle,
                 'level' => 1,
             ];
         }
 
         return null;
+    }
+
+    private function looksLikeTocEntry(string $title): bool
+    {
+        return (bool) preg_match('/(?:\.{3,}\s*\d+\s*$|\s{2,}\d{1,4}\s*$)/u', $title);
+    }
+
+    public function isEditorialHeading(string $title): bool
+    {
+        $normalized = mb_strtolower(trim($title));
+        if ($normalized === '') {
+            return false;
+        }
+
+        return (bool) preg_match(
+            '/^(?:introducci[óo]n\s*\/\s*preliminares|preliminares|portada|contraportada|cr[ée]ditos?|derechos\s+reservados|copyright|isbn\b|ficha\s+t[ée]cnica|equipo\s+editorial|presentaci[óo]n(?:\s+editorial)?|pr[óo]logo|prefacio|[íi]ndice(?:\s+general|\s+de\s+contenidos?)?|tabla\s+de\s+contenidos?|contenidos?|sumario|conoce\s+tu\s+libro|c[óo]mo\s+(?:es|usar)\s+(?:este|tu)\s+libro|estructura\s+del\s+(?:libro|texto)|organizaci[óo]n\s+del\s+(?:libro|texto)|portafolio\s+mentor|p[áa]gina\s+de\s+entrada\s+de\s+bloque|apertura\s+de\s+unidad|bibliograf[íi]a|referencias\s+bibliogr[áa]ficas)$/iu',
+            $normalized
+        );
+    }
+
+    public function isEditorialChunk(object $chunk): bool
+    {
+        $headingPath = trim((string) ($chunk->heading_path ?? ''));
+        if ($headingPath !== '') {
+            foreach (explode(' > ', $headingPath) as $segment) {
+                if ($this->isEditorialHeading($segment)) {
+                    return true;
+                }
+            }
+        }
+
+        $content = (string) ($chunk->content ?? '');
+        if ($content === '') {
+            return true;
+        }
+
+        // Señales inequívocas de páginas editoriales, derechos de autor o guía "Conoce tu libro"
+        $editorialMarkers = [
+            '/\bISBN\b/i',
+            '/derechos\s+reservados/iu',
+            '/prohibida\s+(?:la|su)\s+reproducci[óo]n/iu',
+            '/portafolio\s+mentor/iu',
+            '/conoce\s+tu\s+libro/iu',
+            '/c[óo]mo\s+(?:es|usar)\s+(?:este|tu)\s+libro/iu',
+            '/p[áa]gina\s+de\s+entrada\s+de\s+bloque/iu',
+            '/libros\s+de\s+texto\s+oficiales\s+con\s+respuestas/iu',
+            '/soporte\s+t[ée]cnico\s+permanente\s+y\s+chatbot/iu',
+            '/estructura\s+del\s+(?:libro|texto)\s+escolar/iu',
+            '/maya\s+ediciones/iu',
+        ];
+        foreach ($editorialMarkers as $pattern) {
+            if (preg_match($pattern, $content)) {
+                return true;
+            }
+        }
+
+        // Detecta páginas de tabla de contenidos (múltiples líneas terminando en número de página)
+        $lines = array_values(array_filter(
+            array_map('trim', preg_split('/\R/u', $content) ?: []),
+            fn (string $l): bool => $l !== ''
+        ));
+        if (count($lines) >= 5) {
+            $tocLines = 0;
+            foreach ($lines as $line) {
+                if (preg_match('/(?:\.{3,}\s*\d{1,4}\s*$|^(?:unidad|cap[íi]tulo|bloque|m[óo]dulo|tema)\b.+\s+\d{1,4}\s*$)/iu', $line)) {
+                    $tocLines++;
+                }
+            }
+            if ($tocLines >= 4 && ($tocLines / count($lines)) >= 0.4) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -395,7 +513,9 @@ class BookIndexer
     {
         $chunks = [];
         $position = 0;
-        $currentChapter = null;
+        $currentChapter = ($sections[0]['title'] ?? null) === 'Introducción / Preliminares'
+            ? 'Introducción / Preliminares'
+            : null;
         $currentSub = null;
         $currentSectionPos = 0;
         $overlapCarry = '';
