@@ -6,6 +6,7 @@ use App\Filament\Pages\Workspace;
 use App\Services\OralResults;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
+use App\Services\QuestionnaireFormatter;
 use Carbon\Carbon;
 use Dompdf\Dompdf;
 use Dompdf\Options;
@@ -369,6 +370,56 @@ class TeacherController extends Controller
         return response(Storage::disk('local')->get($record->storage_path), 200, [
             'Content-Type' => $record->mime_type ?: 'image/png',
             'Cache-Control' => 'private, max-age=3600',
+        ]);
+    }
+
+    public function materialPdf(Request $request, int $material, QuestionnaireFormatter $formatter): Response
+    {
+        $tenant = $this->tenant($request);
+        $query = DB::table('materials')
+            ->join('institutions', 'materials.institution_id', '=', 'institutions.id')
+            ->join('users', 'materials.user_id', '=', 'users.id')
+            ->leftJoin('groups', 'materials.group_id', '=', 'groups.id')
+            ->where('materials.id', $material)
+            ->where('materials.kind', 'questions');
+        Practices::applyScope($query, $request->user(), 'materials');
+
+        $record = $query->first([
+            'materials.*',
+            'institutions.name as institution_name',
+            'users.name as author_name',
+            'groups.name as group_name',
+        ]);
+        abort_unless($record, 404);
+
+        $includeAnswers = $request->boolean('answers');
+        $items = $formatter->items($record, embedImagesForPdf: true);
+
+        $html = view('reports.questionnaire-pdf', [
+            'material' => $record,
+            'items' => $items,
+            'includeAnswers' => $includeAnswers,
+            'generatedAt' => now()->timezone('America/Guayaquil'),
+        ])->render();
+
+        $options = new Options;
+        $options->set('defaultFont', 'DejaVu Sans');
+        $options->set('isHtml5ParserEnabled', true);
+        $options->set('isRemoteEnabled', false);
+
+        $dompdf = new Dompdf($options);
+        $dompdf->loadHtml($html, 'UTF-8');
+        $dompdf->setPaper('A4', 'portrait');
+        $dompdf->render();
+
+        $slug = Str::slug($record->title) ?: 'cuestionario';
+        $suffix = $includeAnswers ? 'clave-docente' : 'examen';
+        $filename = "{$slug}-{$suffix}.pdf";
+
+        return response($dompdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'no-store',
         ]);
     }
 }

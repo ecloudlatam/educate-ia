@@ -7,6 +7,7 @@ use App\Services\BookIndexer;
 use App\Services\Practices;
 use App\Services\QuestionGraph;
 use App\Services\Questionnaire;
+use App\Services\QuestionnaireFormatter;
 use App\Services\TeachingExamples;
 use Carbon\Carbon;
 use Filament\Actions\Action;
@@ -158,6 +159,20 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->modalCancelActionLabel('Cerrar')
                     ->modalContent(fn (Material $record) => $this->renderMaterialModal($record, $isDocuments)),
 
+                Tables\Actions\Action::make('pdfExam')
+                    ->label('PDF Examen')
+                    ->icon('heroicon-o-arrow-down-tray')
+                    ->color('primary')
+                    ->visible(fn (Material $record) => $isDocuments && empty($record->parse_job) && filled(trim((string) $record->body)))
+                    ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id])),
+
+                Tables\Actions\Action::make('pdfKey')
+                    ->label('PDF Clave')
+                    ->icon('heroicon-o-document-check')
+                    ->color('gray')
+                    ->visible(fn (Material $record) => $isDocuments && empty($record->parse_job) && filled(trim((string) $record->body)))
+                    ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id, 'answers' => 1])),
+
                 Tables\Actions\Action::make('refresh')
                     ->label('Consultar extracción')
                     ->icon('heroicon-o-arrow-path')
@@ -191,83 +206,21 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
     private function renderMaterialModal(Material $record, bool $isDocuments): HtmlString
     {
-        $html = '<div class="space-y-4 text-sm">';
-        $html .= '<div style="white-space:pre-wrap">'.e($record->body ?: 'Documento indexado sin preguntas directas. Usa «Generar preguntas con grafo IA» arriba para crear cuestionarios por capítulo.').'</div>';
+        $items = $isDocuments ? app(QuestionnaireFormatter::class)->items($record, embedImagesForPdf: false) : [];
+        $sections = $isDocuments
+            ? DB::table('book_sections')->where('material_id', $record->id)->orderBy('position')->limit(40)->get()
+            : collect();
+        $images = $isDocuments
+            ? DB::table('book_images')->where('material_id', $record->id)->orderBy('page_number')->limit(16)->get()
+            : collect();
 
-        if ($isDocuments && filled($record->expected)) {
-            $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
-                .'<strong>Respuestas esperadas</strong>'
-                .'<div class="mt-1" style="white-space:pre-wrap">'.e($record->expected).'</div>'
-                .'</div>';
-        }
-
-        if ($isDocuments) {
-            $details = $record->details ? (json_decode((string) $record->details, true) ?: []) : [];
-            $graphItems = is_array($details['graph_items'] ?? null) ? $details['graph_items'] : [];
-            $visualItems = array_values(array_filter($graphItems, fn (array $item): bool => ! empty($item['image_options'])));
-
-            if ($visualItems !== []) {
-                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
-                    .'<strong>Preguntas visuales con figuras originales del libro</strong><div class="mt-2 space-y-3">';
-                foreach ($visualItems as $item) {
-                    $html .= '<div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">'
-                        .'<div class="font-medium">'.e((string) ($item['compiled_question'] ?? '')).'</div>'
-                        .'<div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">';
-                    foreach ($item['image_options'] as $opt) {
-                        $url = route('library.image', ['image' => (int) $opt['image_id']]);
-                        $mark = ! empty($opt['marked_x']) ? '[X]' : '[ ]';
-                        $borderClass = ! empty($opt['marked_x'])
-                            ? 'border-teal-600 ring-2 ring-teal-500/30'
-                            : 'border-gray-200 dark:border-gray-700';
-                        $html .= '<div class="rounded border p-2 text-xs '.$borderClass.'">'
-                            .'<img src="'.e($url).'" alt="'.e((string) $opt['filename']).'" class="mb-1 h-24 w-full object-contain rounded bg-gray-50" />'
-                            .'<div class="font-semibold">'.e($mark.' '.$opt['slot']).' · pág. '.(int) $opt['page_number'].'</div>'
-                            .'</div>';
-                    }
-                    $html .= '</div></div>';
-                }
-                $html .= '</div></div>';
-            }
-
-            $sections = DB::table('book_sections')
-                ->where('material_id', $record->id)
-                ->orderBy('position')
-                ->limit(40)
-                ->get();
-            if ($sections->isNotEmpty()) {
-                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
-                    .'<strong>Índice jerárquico detectado (PageIndex)</strong>'
-                    .'<ul class="mt-1 space-y-1 text-xs text-gray-600 dark:text-gray-300">';
-                foreach ($sections as $sec) {
-                    $indent = $sec->level > 1 ? 'pl-4' : 'font-semibold';
-                    $html .= '<li class="'.$indent.'">'.e($sec->title).' (págs. '.(int) $sec->page_start.'–'.(int) $sec->page_end.' · ~'.(int) $sec->token_estimate.' tokens)</li>';
-                }
-                $html .= '</ul></div>';
-            }
-
-            $images = DB::table('book_images')
-                ->where('material_id', $record->id)
-                ->orderBy('page_number')
-                ->limit(16)
-                ->get();
-            if ($images->isNotEmpty()) {
-                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
-                    .'<strong>Figuras extraídas del documento por LlamaParse ('.(int) $record->images_count.')</strong>'
-                    .'<div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">';
-                foreach ($images as $img) {
-                    $url = route('library.image', ['image' => $img->id]);
-                    $html .= '<div class="rounded border border-gray-200 p-2 text-xs dark:border-gray-700">'
-                        .'<img src="'.e($url).'" alt="'.e($img->filename).'" class="mb-1 h-24 w-full object-contain rounded bg-gray-50" />'
-                        .'<div class="truncate font-medium">Pág. '.(int) $img->page_number.' · '.e($img->filename).'</div>'
-                        .'</div>';
-                }
-                $html .= '</div></div>';
-            }
-        }
-
-        $html .= '</div>';
-
-        return new HtmlString($html);
+        return new HtmlString(view('filament.material-preview', [
+            'record' => $record,
+            'isDocuments' => $isDocuments,
+            'items' => $items,
+            'sections' => $sections,
+            'images' => $images,
+        ])->render());
     }
 
     protected function getHeaderActions(): array

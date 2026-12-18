@@ -29,6 +29,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware('can:attempts.review')->name('attempts.transcript');
     Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->middleware('can:attempts.review')->name('attempts.grade');
     Route::get('/biblioteca/imagenes/{image}', [TeacherController::class, 'bookImage'])->name('library.image');
+    Route::get('/biblioteca/cuestionarios/{material}/pdf', [TeacherController::class, 'materialPdf'])->name('library.questionnaire.pdf');
 });
 
 Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {

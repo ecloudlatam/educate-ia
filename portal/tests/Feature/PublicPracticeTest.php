@@ -12,6 +12,7 @@ use App\Filament\Pages\Workspace;
 use App\Models\User;
 use App\Services\Practices;
 use App\Services\Questionnaire;
+use App\Services\QuestionnaireFormatter;
 use App\Services\TeachingExamples;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -406,5 +407,54 @@ class PublicPracticeTest extends TestCase
         $this->get(route('attempts.review', $attemptId))->assertNotFound();
         $this->get(route('attempts.pdf', $attemptId))->assertNotFound();
         $this->assertNotEmpty($linkUrl);
+
+        // Printable questionnaire PDF (Student exam + Teacher key) with structured types
+        $matId = DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'group_id' => $accountingGroupId,
+            'user_id' => $teacherA->id,
+            'kind' => 'questions',
+            'title' => 'Lenguaje · Parcial 1',
+            'body' => implode("\n", [
+                'Relacione cada sección del libro con su definición: 1. Evaluación diagnóstica, 2. Apertura de unidad. Opciones: a) Presenta la ruta de aprendizaje, b) Batería de preguntas previas',
+                '¿Qué incluye el Portafolio Mentor? A) Libros oficiales y planificaciones. B) Solo textos impresos. C) Solo chatbot. D) Ninguna.',
+                'Indique si la siguiente afirmación es Verdadero o Falso: El bloque inicia con activación de saberes previos.',
+                '¿Cuáles son las tres etapas del Bloque Lectura?',
+            ]),
+            'expected' => implode("\n", [
+                '1-b, 2-a (Página 6)',
+                'Respuesta correcta: A (Página 5)',
+                'Verdadero (Página 6)',
+                'Antes, durante y después de la lectura.',
+            ]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $items = app(QuestionnaireFormatter::class)->items(DB::table('materials')->find($matId));
+        $this->assertCount(4, $items);
+        $this->assertSame('matching', $items[0]['type']);
+        $this->assertCount(2, $items[0]['matching_left']);
+        $this->assertCount(2, $items[0]['matching_right']);
+        $this->assertSame('multiple_choice', $items[1]['type']);
+        $this->assertCount(4, $items[1]['options']);
+        $this->assertSame('true_false', $items[2]['type']);
+        $this->assertSame('open_ended', $items[3]['type']);
+
+        // Teammate in same group can download both Student Exam PDF and Teacher Key PDF
+        $examPdf = $this->actingAs($teacherB)->get(route('library.questionnaire.pdf', ['material' => $matId]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $examPdf->getContent());
+        $this->assertStringContainsString('examen.pdf', (string) $examPdf->headers->get('Content-Disposition'));
+
+        $keyPdf = $this->actingAs($teacherB)->get(route('library.questionnaire.pdf', ['material' => $matId, 'answers' => 1]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $keyPdf->getContent());
+        $this->assertStringContainsString('clave-docente.pdf', (string) $keyPdf->headers->get('Content-Disposition'));
+
+        // Teacher C in another group cannot download it
+        $this->actingAs($teacherC)->get(route('library.questionnaire.pdf', ['material' => $matId]))->assertNotFound();
     }
 }
