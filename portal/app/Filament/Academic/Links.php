@@ -4,6 +4,7 @@ namespace App\Filament\Academic;
 
 use App\Filament\Pages\AcademicPage;
 use App\Models\PracticeLink;
+use App\Services\Practices;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Tables;
@@ -36,11 +37,12 @@ class Links extends AcademicPage implements HasTable
         return PracticeLink::query()
             ->join('exams', 'practice_links.exam_id', '=', 'exams.id')
             ->join('users', 'users.id', '=', 'practice_links.user_id')
-            ->where('exams.institution_id', $user->institution_id)
-            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('exams.user_id', $user->id))
+            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
+            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'exams'))
             ->select([
                 'practice_links.*',
                 'exams.title as exam_title',
+                'groups.name as group_name',
                 'users.name as author_name',
                 DB::raw('(select count(*) from attempts where attempts.practice_link_id = practice_links.id) as attempts_count'),
             ]);
@@ -72,6 +74,13 @@ class Links extends AcademicPage implements HasTable
                     ->weight('semibold')
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('group_name')
+                    ->label('Grupo')
+                    ->badge()
+                    ->color('info')
+                    ->placeholder('Sin grupo')
+                    ->sortable(),
 
                 TextColumn::make('author_name')
                     ->label('Docente')
@@ -114,6 +123,15 @@ class Links extends AcademicPage implements HasTable
                     ->tooltip('Haz clic para copiar el enlace'),
             ])
             ->filters([
+                SelectFilter::make('group_id')
+                    ->label('Grupo')
+                    ->placeholder('Todos los grupos')
+                    ->searchable()
+                    ->options(fn () => $this->library()->groupOptions())
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->where('exams.group_id', (int) $data['value'])
+                        : $query),
+
                 SelectFilter::make('status')
                     ->label('Estado')
                     ->placeholder('Todos')

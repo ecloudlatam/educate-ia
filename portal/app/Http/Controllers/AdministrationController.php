@@ -65,6 +65,7 @@ class AdministrationController extends Controller
             'teacher_group' => 'nullable|string|max:80', 'password' => 'prohibited', 'password_confirmation' => 'prohibited',
         ]);
         $teacher = $invitations->createAccount([...$data, 'password' => Str::random(48), 'pending_activation' => true], 'teacher', (int) $user->institution_id);
+        $this->syncLegacyGroupName($teacher, $data['teacher_group'] ?? null);
 
         return $this->respondInvitation($invitations->send($teacher, 'Invitación docente enviada.'));
     }
@@ -78,9 +79,34 @@ class AdministrationController extends Controller
 
             return $this->respondInvitation($invitations->send($user, 'Invitación reenviada.'));
         }
-        $user->forceFill($request->validate(['teacher_group' => 'present|nullable|string|max:80']))->save();
+        $validated = $request->validate(['teacher_group' => 'present|nullable|string|max:80']);
+        $user->forceFill($validated)->save();
+        $this->syncLegacyGroupName($user, $validated['teacher_group'] ?? null);
 
         return back()->with('notice', 'Grupo actualizado.');
+    }
+
+    private function syncLegacyGroupName(User $teacher, ?string $groupName): void
+    {
+        $name = trim((string) $groupName);
+        if ($name === '') {
+            $teacher->groups()->detach();
+
+            return;
+        }
+        $groupId = DB::table('groups')
+            ->where('institution_id', $teacher->institution_id)
+            ->where('name', $name)
+            ->value('id');
+        if (! $groupId) {
+            $groupId = DB::table('groups')->insertGetId([
+                'institution_id' => $teacher->institution_id,
+                'name' => $name,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        $teacher->syncInstitutionGroups([$groupId]);
     }
 
     private function respondInvitation(array $result): RedirectResponse

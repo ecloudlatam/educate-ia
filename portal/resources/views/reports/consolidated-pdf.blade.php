@@ -287,6 +287,8 @@
     <div class="filters-bar">
         <strong>Filtros aplicados:</strong>
         <span class="filter-sep">|</span>
+        Grupo: <strong>{{ !empty($selectedGroup) ? $selectedGroup->name : 'Todos' }}</strong>
+        <span class="filter-sep">|</span>
         Mes: <strong>{{ $monthLabel }}</strong>
         <span class="filter-sep">|</span>
         Cédula: <strong>{{ $filters['cedula'] !== '' ? $filters['cedula'] : 'Todas' }}</strong>
@@ -372,7 +374,7 @@
                             @endif
                         </td>
                         <td>
-                            <strong>{{ $attempt->title }}</strong><br>
+                            <strong>{{ $attempt->title }}</strong>@if(!empty($attempt->group_name)) · <span class="badge badge-neutral">{{ $attempt->group_name }}</span>@endif<br>
                             <span class="muted">{{ Str::limit(trim($attempt->scenario ?? ''), 75) }}</span>
                         </td>
                         <td><span class="badge {{ $badge[1] }}">{{ $badge[0] }}</span></td>

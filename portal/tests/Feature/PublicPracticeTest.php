@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Academic\Documents;
 use App\Filament\Academic\Evaluations;
+use App\Filament\Academic\Groups;
 use App\Filament\Academic\Links;
 use App\Filament\Academic\Rubrics;
 use App\Filament\Academic\Scenarios;
@@ -11,6 +12,7 @@ use App\Filament\Pages\Workspace;
 use App\Models\User;
 use App\Services\Practices;
 use App\Services\Questionnaire;
+use App\Services\TeachingExamples;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -313,6 +315,84 @@ class PublicPracticeTest extends TestCase
         config(['exam.llama_key' => 'test']);
         Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
         $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?", ($parsed = app(Questionnaire::class)->result('job'))['body']);
-        $this->assertSame("texto\ntexto",$parsed['expected']);
+        $this->assertSame("texto\ntexto", $parsed['expected']);
+    }
+
+    public function test_group_global_visibility_isolation_and_academic_templates(): void
+    {
+        $tenant = $this->institution();
+        $rep = $this->member($tenant, 'representative');
+        $teacherA = $this->member($tenant);
+        $teacherB = $this->member($tenant);
+        $teacherC = $this->member($tenant);
+
+        // Representative creates two groups and assigns professionals
+        $this->actingAs($rep);
+        Filament::setCurrentPanel(Filament::getPanel('representative'));
+        Livewire::test(Groups::class)
+            ->callAction('createGroup', [
+                'name' => 'Contabilidad',
+                'description' => 'Evaluaciones contables',
+                'members' => [$teacherA->id, $teacherB->id],
+            ])
+            ->assertHasNoActionErrors()
+            ->assertSee('Contabilidad');
+
+        Livewire::test(Groups::class)
+            ->callAction('createGroup', [
+                'name' => 'Química',
+                'members' => [$teacherC->id],
+            ])
+            ->assertHasNoActionErrors();
+
+        $accountingGroupId = DB::table('groups')->where('name', 'Contabilidad')->value('id');
+        $this->assertSame([$accountingGroupId], $teacherA->groupIds());
+        $this->assertSame([$accountingGroupId], $teacherB->groupIds());
+
+        // Teacher A creates an exam in Contabilidad using the accounting template
+        $tpl = TeachingExamples::fields('exam', 'accounting');
+        $this->assertStringContainsString('Contabilidad', $tpl['title']);
+        $this->assertStringContainsString('30 puntos', $tpl['rubric']);
+
+        $this->actingAs($teacherA);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::test(Workspace::class)
+            ->callAction('createExam', [
+                'group_id' => $accountingGroupId,
+                'title' => $tpl['title'],
+                'syllabus' => $tpl['syllabus'],
+                'scenario' => $tpl['scenario'],
+                'questions' => $tpl['questions'],
+                'expected' => $tpl['expected'],
+                'document' => $tpl['document'],
+                'rubric' => $tpl['rubric'],
+            ])
+            ->assertHasNoActionErrors();
+
+        $examId = DB::table('exams')->sole()->id;
+        $linkUrl = (new Practices($teacherA))->publish($examId, 24);
+        $attemptId = DB::table('attempts')->insertGetId([
+            'exam_id' => $examId,
+            'participant' => 'Estudiante Contabilidad',
+            'participant_id' => '0911111111',
+            'token_hash' => hash('sha256', 'group-attempt-token'),
+            'created_at' => now()->timestamp,
+            'expires_at' => now()->addHours(2)->timestamp,
+            'finished_at' => now()->timestamp,
+        ]);
+
+        // Teacher B (same group) sees the evaluation, link, review, individual PDF, and group PDF report
+        $this->actingAs($teacherB)->get('/docente')->assertOk()->assertSee('Contabilidad · Partida doble');
+        $this->get('/docente/links')->assertOk()->assertSee('Contabilidad · Partida doble');
+        $this->get(route('attempts.review', $attemptId))->assertOk()->assertSee('Estudiante Contabilidad');
+        $this->get(route('attempts.pdf', $attemptId))->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->get(route('attempts.report.pdf', ['group_id' => $accountingGroupId]))->assertOk()->assertHeader('Content-Type', 'application/pdf');
+
+        // Teacher C (different group) is strictly isolated
+        $this->actingAs($teacherC)->get('/docente')->assertOk()->assertDontSee('Contabilidad · Partida doble');
+        $this->get('/docente/links')->assertOk()->assertDontSee('Contabilidad · Partida doble');
+        $this->get(route('attempts.review', $attemptId))->assertNotFound();
+        $this->get(route('attempts.pdf', $attemptId))->assertNotFound();
+        $this->assertNotEmpty($linkUrl);
     }
 }

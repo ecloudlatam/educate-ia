@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Filament\Pages\Workspace;
 use App\Services\OralResults;
+use App\Services\Practices;
 use App\Services\ProctoringTracker;
 use Carbon\Carbon;
 use Dompdf\Dompdf;
@@ -90,6 +91,7 @@ class TeacherController extends Controller
             'questions' => json_encode($questions, JSON_THROW_ON_ERROR),
             'institution_id' => $tenant,
             'user_id' => $request->user()->id,
+            'group_id' => (new Practices($request->user()))->resolveGroupId($request->input('group_id')),
         ]);
 
         return back()->with('notice', 'Evaluación creada.');
@@ -125,8 +127,7 @@ class TeacherController extends Controller
     private function createInvitation(Request $request, int $exam): array
     {
         $tenant = $this->tenant($request);
-        abort_unless(DB::table('exams')->where('institution_id', $tenant)
-            ->where('user_id', $request->user()->id)->find($exam), 404);
+        abort_unless(Practices::applyScope(DB::table('exams'), $request->user(), 'exams')->where('exams.id', $exam)->exists(), 404);
         $data = $request->validate(['student' => 'required|integer']);
         $student = DB::table('students')->where('institution_id', $tenant)->find($data['student']);
         abort_unless($student, 404);
@@ -142,22 +143,26 @@ class TeacherController extends Controller
 
     private function ownedAttempt(Request $request, int $attempt): stdClass
     {
-        $record = DB::table('attempts')->join('exams', 'attempts.exam_id', '=', 'exams.id')
+        $this->tenant($request);
+        $query = DB::table('attempts')
+            ->join('exams', 'attempts.exam_id', '=', 'exams.id')
             ->join('institutions', 'exams.institution_id', '=', 'institutions.id')
+            ->leftJoin('groups', 'exams.group_id', '=', 'groups.id')
             ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
-            ->where('exams.institution_id', $this->tenant($request))->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id))
-            ->where('attempts.id', $attempt)
-            ->first([
-                'attempts.*',
-                'exams.rubric',
-                'exams.expected',
-                'exams.questions',
-                'exams.scenario',
-                'exams.title',
-                'institutions.name as institution_name',
-                'students.email as student_email',
-                DB::raw('coalesce(attempts.participant,students.name) as name'),
-            ]);
+            ->where('attempts.id', $attempt);
+        Practices::applyScope($query, $request->user(), 'exams');
+        $record = $query->first([
+            'attempts.*',
+            'exams.rubric',
+            'exams.expected',
+            'exams.questions',
+            'exams.scenario',
+            'exams.title',
+            'groups.name as group_name',
+            'institutions.name as institution_name',
+            'students.email as student_email',
+            DB::raw('coalesce(attempts.participant,students.name) as name'),
+        ]);
         abort_unless($record, 404);
 
         return $record;
@@ -214,6 +219,7 @@ class TeacherController extends Controller
             'cedula' => ['nullable', 'string', 'max:32'],
             'month' => ['nullable', 'string', 'regex:/^\d{4}-\d{2}$/'],
             'exam_id' => ['nullable', 'integer'],
+            'group_id' => ['nullable', 'integer'],
             'status' => ['nullable', 'string', 'in:all,finished,suspended,pending'],
         ]);
 
@@ -221,6 +227,7 @@ class TeacherController extends Controller
         $cedula = trim((string) ($filters['cedula'] ?? ''));
         $month = $filters['month'] ?? null;
         $examId = isset($filters['exam_id']) && $filters['exam_id'] !== '' ? (int) $filters['exam_id'] : null;
+        $groupId = isset($filters['group_id']) && $filters['group_id'] !== '' ? (int) $filters['group_id'] : null;
         $status = $filters['status'] ?? 'all';
 
         $dateExpr = 'coalesce(attempts.created_at, attempts.finished_at, attempts.suspended_at, attempts.verified_at, attempts.expires_at)';
@@ -228,15 +235,18 @@ class TeacherController extends Controller
         $query = DB::table('attempts')
             ->join('exams', 'attempts.exam_id', '=', 'exams.id')
             ->join('institutions', 'exams.institution_id', '=', 'institutions.id')
-            ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
-            ->where('exams.institution_id', $tenant)
-            ->when($request->user()->role === 'teacher', fn ($q) => $q->where('exams.user_id', $request->user()->id));
+            ->leftJoin('groups', 'exams.group_id', '=', 'groups.id')
+            ->leftJoin('students', 'attempts.student_id', '=', 'students.id');
+        Practices::applyScope($query, $request->user(), 'exams');
 
         if ($cedula !== '') {
             $query->where('attempts.participant_id', 'like', '%'.$cedula.'%');
         }
         if ($examId) {
             $query->where('attempts.exam_id', $examId);
+        }
+        if ($groupId) {
+            $query->where('exams.group_id', $groupId);
         }
         if ($month) {
             $start = Carbon::createFromFormat('Y-m', $month, $tz)->startOfMonth()->timestamp;
@@ -258,6 +268,7 @@ class TeacherController extends Controller
                 'attempts.*',
                 'exams.title',
                 'exams.scenario',
+                'groups.name as group_name',
                 'institutions.name as institution_name',
                 'students.email as student_email',
                 DB::raw('coalesce(attempts.participant, students.name) as name'),
@@ -277,12 +288,16 @@ class TeacherController extends Controller
         $selectedExam = $examId
             ? DB::table('exams')->where('institution_id', $tenant)->find($examId, ['id', 'title', 'scenario'])
             : null;
+        $selectedGroup = $groupId
+            ? DB::table('groups')->where('institution_id', $tenant)->find($groupId, ['id', 'name'])
+            : null;
 
         $html = view('reports.consolidated-pdf', [
             'institution' => $institution,
             'attempts' => $attempts,
             'warningsByAttempt' => $warningsByAttempt,
             'selectedExam' => $selectedExam,
+            'selectedGroup' => $selectedGroup,
             'filters' => [
                 'cedula' => $cedula,
                 'month' => $month,
@@ -303,6 +318,9 @@ class TeacherController extends Controller
         $dompdf->render();
 
         $parts = ['reporte-evaluaciones'];
+        if ($selectedGroup) {
+            $parts[] = Str::slug($selectedGroup->name) ?: 'grupo';
+        }
         if ($selectedExam) {
             $parts[] = Str::slug($selectedExam->title) ?: 'escenario';
         }

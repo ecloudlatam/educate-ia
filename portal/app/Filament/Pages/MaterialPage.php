@@ -8,6 +8,7 @@ use App\Services\TeachingExamples;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -15,6 +16,8 @@ use Filament\Tables;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
+use Filament\Tables\Enums\FiltersLayout;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -44,10 +47,10 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
         return Material::query()
             ->join('users', 'users.id', '=', 'materials.user_id')
-            ->where('materials.institution_id', $user->institution_id)
-            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('materials.user_id', $user->id))
+            ->leftJoin('groups', 'groups.id', '=', 'materials.group_id')
+            ->tap(fn (Builder $q) => \App\Services\Practices::applyScope($q, $user, 'materials'))
             ->where('materials.kind', static::KIND)
-            ->select(['materials.*', 'users.name as author_name']);
+            ->select(['materials.*', 'users.name as author_name', 'groups.name as group_name']);
     }
 
     public function table(Table $table): Table
@@ -70,6 +73,14 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->description(fn (Material $record) => $record->parse_job
                         ? 'Procesando extracción en LlamaCloud…'
                         : Str::limit(trim((string) ($record->body ?: 'Sin contenido')), 90)),
+
+                TextColumn::make('group_name')
+                    ->label('Grupo')
+                    ->badge()
+                    ->color('info')
+                    ->placeholder('Sin grupo')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(groups.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
 
                 TextColumn::make('author_name')
                     ->label('Autor')
@@ -97,6 +108,16 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->sortable()
                     ->formatStateUsing(fn ($state) => $state ? \Carbon\Carbon::parse($state, 'UTC')->timezone($tz)->format('d/m/Y H:i') : '—'),
             ])
+            ->filters([
+                SelectFilter::make('group_id')
+                    ->label('Grupo')
+                    ->placeholder('Todos los grupos')
+                    ->searchable()
+                    ->options(fn () => $this->library()->groupOptions())
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->where('materials.group_id', (int) $data['value'])
+                        : $query),
+            ], layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('view')
                     ->label('Ver')
@@ -126,12 +147,13 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->icon('heroicon-o-pencil-square')
                     ->form($this->fields())
                     ->fillForm(fn (Material $record) => [
+                        'group_id' => $record->group_id,
                         'document' => $record->document,
                         'expected' => $record->expected,
                         ...($record->details ? json_decode($record->details, true) : ['title' => $record->title, 'body' => $record->body]),
                     ])
                     ->action(function (Material $record, array $data): void {
-                        $this->records()->where('id', $record->id)->update([
+                        $this->records()->where('materials.id', $record->id)->update([
                             ...$this->prepare($data),
                             'parse_job' => null,
                             'updated_at' => now(),
@@ -171,8 +193,22 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             'rubric' => ['de la rúbrica', 'Explica qué evidencia debe buscar quien califica. Puedes escribir toda la guía aquí o desglosar los puntos debajo.', 'Valora la precisión del procedimiento y la claridad de la respuesta.'],
             'questions' => ['del cuestionario', 'Escribe una pregunta por línea, en el orden de la llamada. Cada turno dura 60 segundos. Omite las respuestas.', '¿Cómo verificarías el resultado?'],
         };
-        $fields = [TextInput::make('title')->label('Nombre '.$noun)->helperText('Este nombre aparece en la biblioteca al preparar una evaluación. Incluye la materia y el tema.')->placeholder('Matemáticas · Descuentos')->required()->maxLength(150),
-            Textarea::make('body')->label(static::FIELD)->helperText($help)->placeholder($hint)->required()->rows(5)->maxLength(static::KIND === 'scenario' ? 3400 : 16000)];
+        $groupOptions = $this->library()->groupOptions();
+        $defaultGroupId = auth()->user()->role === 'teacher' && count($groupOptions) === 1
+            ? (int) array_key_first($groupOptions)
+            : null;
+        $fields = [
+            TextInput::make('title')->label('Nombre '.$noun)->helperText('Este nombre aparece en la biblioteca al preparar una evaluación. Incluye la materia y el tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
+            Select::make('group_id')
+                ->label('Grupo')
+                ->placeholder('Personal / sin grupo')
+                ->searchable()
+                ->options($groupOptions)
+                ->default($defaultGroupId)
+                ->visible($groupOptions !== [])
+                ->helperText('Los materiales asignados a un grupo se comparten con todos sus miembros.'),
+            Textarea::make('body')->label(static::FIELD)->helperText($help)->placeholder($hint)->required()->rows(5)->maxLength(static::KIND === 'scenario' ? 3400 : 16000),
+        ];
         if (static::KIND === 'questions') {
             $fields[] = Textarea::make('expected')->label('Respuestas esperadas')->helperText('Una por línea, en el mismo orden. Usa un guion si falta la solución. La guía solo se utiliza al calificar.')->rows(6)->maxLength(30000);
             $fields[] = Textarea::make('document')->label('Documento de referencia')->helperText('Texto para la base de conocimiento de ElevenLabs. Revisa y retira datos personales o soluciones que no deba consultar el agente.')->rows(7);
@@ -208,13 +244,25 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             throw ValidationException::withMessages(['mountedActionsData.0.body' => 'Reduce el contenido total a 16 000 caracteres.']);
         }
 
-        return [...$extra, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
+        $groupId = $this->library()->resolveGroupId($data['group_id'] ?? null);
+        unset($data['group_id']);
+
+        return [...$extra, 'group_id' => $groupId, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
     }
 
     private function saveMaterial(array $data): void
     {
-        $this->library();
-        DB::table('materials')->insert([...$data, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id(), 'kind' => static::KIND, 'created_at' => now(), 'updated_at' => now()]);
+        $library = $this->library();
+        $groupId = array_key_exists('group_id', $data) ? $data['group_id'] : $library->resolveGroupId(null);
+        DB::table('materials')->insert([
+            ...$data,
+            'group_id' => $groupId,
+            'institution_id' => auth()->user()->institution_id,
+            'user_id' => auth()->id(),
+            'kind' => static::KIND,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
     }
 
     public function editAction(): Action

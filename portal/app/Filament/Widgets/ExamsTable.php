@@ -14,6 +14,8 @@ use Filament\Tables;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
+use Filament\Tables\Enums\FiltersLayout;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -43,11 +45,12 @@ class ExamsTable extends Component implements HasForms, HasTable
 
         return Exam::query()
             ->join('users', 'users.id', '=', 'exams.user_id')
-            ->where('exams.institution_id', $user->institution_id)
-            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('exams.user_id', $user->id))
+            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
+            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'exams'))
             ->select([
                 'exams.*',
                 'users.name as author_name',
+                'groups.name as group_name',
                 DB::raw('(select count(*) from attempts where attempts.exam_id = exams.id) as attempts_count'),
             ]);
     }
@@ -71,6 +74,14 @@ class ExamsTable extends Component implements HasForms, HasTable
                         ->orWhereRaw('lower(coalesce(exams.scenario, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
                     ->description(fn (Exam $record) => Str::limit(trim((string) $record->scenario), 70)),
 
+                TextColumn::make('group_name')
+                    ->label('Grupo')
+                    ->badge()
+                    ->color('info')
+                    ->placeholder('Sin grupo')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(groups.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+
                 TextColumn::make('author_name')
                     ->label('Docente')
                     ->sortable()
@@ -91,6 +102,21 @@ class ExamsTable extends Component implements HasForms, HasTable
                     ->badge()
                     ->color('gray'),
             ])
+            ->filters([
+                SelectFilter::make('group_id')
+                    ->label('Grupo')
+                    ->placeholder('Todos los grupos')
+                    ->searchable()
+                    ->options(function (): array {
+                        /** @var User|null $user */
+                        $user = Filament::auth()->user() ?? auth()->user();
+
+                        return $user ? (new Practices($user))->groupOptions() : [];
+                    })
+                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
+                        ? $query->where('exams.group_id', (int) $data['value'])
+                        : $query),
+            ], layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('publish')
                     ->label('Generar enlace')

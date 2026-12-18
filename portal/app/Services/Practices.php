@@ -14,10 +14,68 @@ class Practices
         abort_unless($actor->mayUseWorkspace('teacher') || $actor->mayUseWorkspace('representative'), 403);
     }
 
+    public static function applyScope(object $query, User $actor, string $table): object
+    {
+        $query->where("{$table}.institution_id", $actor->institution_id);
+        if ($actor->role === 'teacher') {
+            $groupIds = $actor->groupIds();
+            $query->where(function ($scope) use ($table, $actor, $groupIds) {
+                if ($groupIds !== []) {
+                    $scope->whereIn("{$table}.group_id", $groupIds);
+                }
+                $scope->orWhere(function ($own) use ($table, $actor) {
+                    $own->whereNull("{$table}.group_id")->where("{$table}.user_id", $actor->id);
+                });
+            });
+        }
+
+        return $query;
+    }
+
     private function owned(string $table)
     {
-        return DB::table($table)->where("$table.institution_id", $this->actor->institution_id)
-            ->when($this->actor->role === 'teacher', fn ($q) => $q->where("$table.user_id", $this->actor->id));
+        return self::applyScope(DB::table($table), $this->actor, $table);
+    }
+
+    public function groupOptions(): array
+    {
+        $query = DB::table('groups')
+            ->where('institution_id', $this->actor->institution_id)
+            ->orderBy('name');
+
+        if ($this->actor->role === 'teacher') {
+            $ids = $this->actor->groupIds();
+            if ($ids === []) {
+                return [];
+            }
+            $query->whereIn('id', $ids);
+        }
+
+        return $query->pluck('name', 'id')->all();
+    }
+
+    public function resolveGroupId(mixed $groupId): ?int
+    {
+        $id = $groupId !== null && $groupId !== '' ? (int) $groupId : null;
+        if ($id === null) {
+            if ($this->actor->role === 'teacher') {
+                $ids = $this->actor->groupIds();
+
+                return count($ids) === 1 ? $ids[0] : null;
+            }
+
+            return null;
+        }
+
+        $allowed = DB::table('groups')
+            ->where('institution_id', $this->actor->institution_id)
+            ->where('id', $id);
+        if ($this->actor->role === 'teacher') {
+            $allowed->whereIn('id', $this->actor->groupIds());
+        }
+        abort_unless($allowed->exists(), 403, 'No tienes permiso para operar en este grupo.');
+
+        return $id;
     }
 
     public function materials(string $kind)
@@ -32,18 +90,27 @@ class Practices
 
     public function links()
     {
-        return $this->exams()->join('practice_links', 'practice_links.exam_id', '=', 'exams.id')
-            ->join('users', 'users.id', '=', 'practice_links.user_id')->select('practice_links.*', 'exams.title', 'users.name');
+        return $this->exams()
+            ->join('practice_links', 'practice_links.exam_id', '=', 'exams.id')
+            ->join('users', 'users.id', '=', 'practice_links.user_id')
+            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
+            ->select('practice_links.*', 'exams.title', 'exams.group_id', 'groups.name as group_name', 'users.name');
     }
 
     public function publish(int $id, int $hours): string
     {
         abort_unless($this->actor->can('exams.manage') && $hours >= 1 && $hours <= 8760, 403);
-        abort_unless($this->exams()->find($id), 404);
+        abort_unless($this->exams()->where('exams.id', $id)->exists(), 404);
         $token = Str::random(64);
-        DB::table('practice_links')->insert(['user_id' => $this->actor->id, 'exam_id' => $id, 'created_at' => now()->timestamp,
-            'expires_at' => now()->addHours($hours)->timestamp, 'token_hash' => hash('sha256', $token), 'secret' => Crypt::encryptString($token)]);
+        DB::table('practice_links')->insert([
+            'user_id' => $this->actor->id,
+            'exam_id' => $id,
+            'created_at' => now()->timestamp,
+            'expires_at' => now()->addHours($hours)->timestamp,
+            'token_hash' => hash('sha256', $token),
+            'secret' => Crypt::encryptString($token),
+        ]);
 
-        return route('practice.show',$token);
+        return route('practice.show', $token);
     }
 }
