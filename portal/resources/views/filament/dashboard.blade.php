@@ -1,30 +1,6 @@
-<p>{{ $institution->name }} · 60 segundos por pregunta</p>
+<p class="text-sm text-gray-600 dark:text-gray-400">{{ $institution->name }} · 60 segundos por pregunta</p>
 @can('exams.manage')
-@forelse ($exams as $exam)
-<x-filament::section wire:key="exam-{{ $exam->id }}">
-    <x-slot name="heading">{{ $exam->title }}</x-slot>
-    <x-slot name="description">{{ $exam->name }} · {{ count(json_decode($exam->questions)) }} preguntas</x-slot>
-    <x-slot name="headerEnd">{{ ($this->publishAction)(['id'=>$exam->id]) }}</x-slot>
-    <div class="flex flex-wrap gap-3 pb-4">
-        <x-filament::button tag="a" icon="heroicon-o-phone" :href="route('rehearsal.show', $exam->id).'#llamada'">Probar llamada</x-filament::button>
-        <x-filament::button tag="a" color="gray" icon="heroicon-o-play" :href="route('rehearsal.show', $exam->id)">Simular evaluación</x-filament::button>
-    </div>
-    <details>
-        <summary>Ver temario, escenario, preguntas y rúbrica</summary>
-        <div class="space-y-3 py-3">
-            <p>{{ $exam->syllabus }}</p><p>{{ $exam->scenario }}</p>
-            @foreach(json_decode($exam->questions) as $question)<p>{{ $loop->iteration }}. {{ $question }}</p>@endforeach
-            @if(filled($exam->expected))
-                <strong>Respuestas esperadas</strong>
-                <p style="white-space:pre-wrap">{{ $exam->expected }}</p>
-            @endif
-            <strong>Rúbrica</strong><p style="white-space:pre-wrap">{{ $exam->rubric }}</p>
-        </div>
-    </details>
-</x-filament::section>
-@empty
-<x-filament::section>Crea una evaluación con los materiales de tu biblioteca para generar un enlace público.</x-filament::section>
-@endforelse
+    @livewire('exams-table', key('exams-table-'.$examsVersion))
 @endcan
 @can('attempts.review')
     {{ $this->table }}

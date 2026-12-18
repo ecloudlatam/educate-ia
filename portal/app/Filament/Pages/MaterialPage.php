@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Models\Material;
 use App\Services\Questionnaire;
 use App\Services\TeachingExamples;
 use Filament\Actions\Action;
@@ -10,11 +11,21 @@ use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Tables;
+use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Concerns\InteractsWithTable;
+use Filament\Tables\Contracts\HasTable;
+use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
-abstract class MaterialPage extends AcademicPage
+abstract class MaterialPage extends AcademicPage implements HasTable
 {
+    use InteractsWithTable;
+
     protected static string $view = 'filament.materials';
 
     protected function records()
@@ -24,7 +35,113 @@ abstract class MaterialPage extends AcademicPage
 
     protected function getViewData(): array
     {
-        return ['documents' => static::KIND === 'questions', 'items' => $this->records()->join('users', 'users.id', '=', 'materials.user_id')->latest('materials.id')->get(['materials.*', 'users.name'])];
+        return ['documents' => static::KIND === 'questions'];
+    }
+
+    private function tableQuery(): Builder
+    {
+        $user = auth()->user();
+
+        return Material::query()
+            ->join('users', 'users.id', '=', 'materials.user_id')
+            ->where('materials.institution_id', $user->institution_id)
+            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('materials.user_id', $user->id))
+            ->where('materials.kind', static::KIND)
+            ->select(['materials.*', 'users.name as author_name']);
+    }
+
+    public function table(Table $table): Table
+    {
+        $tz = 'America/Guayaquil';
+        $isDocuments = static::KIND === 'questions';
+
+        return $table
+            ->query(fn (): Builder => $this->tableQuery())
+            ->defaultSort('materials.id', 'desc')
+            ->searchable()
+            ->searchPlaceholder('Buscar por título, autor o contenido…')
+            ->poll(fn () => $isDocuments && $this->tableQuery()->whereNotNull('materials.parse_job')->exists() ? '8s' : null)
+            ->columns([
+                TextColumn::make('title')
+                    ->label('Nombre')
+                    ->weight('semibold')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->description(fn (Material $record) => $record->parse_job
+                        ? 'Procesando extracción en LlamaCloud…'
+                        : Str::limit(trim((string) ($record->body ?: 'Sin contenido')), 90)),
+
+                TextColumn::make('author_name')
+                    ->label('Autor')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('summary_badge')
+                    ->label($isDocuments ? 'Estado / Preguntas' : 'Estado')
+                    ->badge()
+                    ->state(function (Material $record) use ($isDocuments): string {
+                        if ($record->parse_job) {
+                            return 'Procesando…';
+                        }
+                        if (! $isDocuments) {
+                            return 'Listo';
+                        }
+                        $lines = array_values(array_filter(array_map('trim', preg_split('/\R/u', (string) $record->body))));
+
+                        return count($lines).' '.(count($lines) === 1 ? 'pregunta' : 'preguntas');
+                    })
+                    ->color(fn (Material $record): string => $record->parse_job ? 'warning' : 'success'),
+
+                TextColumn::make('updated_at')
+                    ->label('Actualizado (EC)')
+                    ->sortable()
+                    ->formatStateUsing(fn ($state) => $state ? \Carbon\Carbon::parse($state, 'UTC')->timezone($tz)->format('d/m/Y H:i') : '—'),
+            ])
+            ->actions([
+                Tables\Actions\Action::make('view')
+                    ->label('Ver')
+                    ->icon('heroicon-o-eye')
+                    ->color('gray')
+                    ->modalHeading(fn (Material $record) => $record->title)
+                    ->modalSubmitAction(false)
+                    ->modalCancelActionLabel('Cerrar')
+                    ->modalContent(fn (Material $record) => new HtmlString(
+                        '<div class="space-y-3 text-sm">'
+                        .'<div style="white-space:pre-wrap">'.e($record->body ?: 'Sin contenido registrado.').'</div>'
+                        .($isDocuments && filled($record->expected)
+                            ? '<div class="pt-3 border-t border-gray-200 dark:border-gray-700"><strong>Respuestas esperadas</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->expected).'</div></div>'
+                            : '')
+                        .'</div>'
+                    )),
+
+                Tables\Actions\Action::make('refresh')
+                    ->label('Consultar extracción')
+                    ->icon('heroicon-o-arrow-path')
+                    ->color('warning')
+                    ->visible(fn (Material $record) => $isDocuments && filled($record->parse_job))
+                    ->action(fn (Material $record) => $this->refreshDocument((int) $record->id)),
+
+                Tables\Actions\Action::make('edit')
+                    ->label('Editar')
+                    ->icon('heroicon-o-pencil-square')
+                    ->form($this->fields())
+                    ->fillForm(fn (Material $record) => [
+                        'document' => $record->document,
+                        'expected' => $record->expected,
+                        ...($record->details ? json_decode($record->details, true) : ['title' => $record->title, 'body' => $record->body]),
+                    ])
+                    ->action(function (Material $record, array $data): void {
+                        $this->records()->where('id', $record->id)->update([
+                            ...$this->prepare($data),
+                            'parse_job' => null,
+                            'updated_at' => now(),
+                        ]);
+                        Notification::make()->success()->title('Cambios guardados.')->send();
+                    }),
+            ])
+            ->paginated([10, 25, 50])
+            ->emptyStateHeading('Todavía no hay elementos')
+            ->emptyStateDescription('Usa las acciones de arriba para crear el primer elemento de tu biblioteca.');
     }
 
     protected function getHeaderActions(): array

@@ -6,6 +6,7 @@ use App\Filament\Pages\ActivateRepresentative;
 use App\Filament\Pages\PortalLogin;
 use App\Filament\Pages\Workspace;
 use App\Filament\Resources\RoleResource;
+use App\Filament\Widgets\ExamsTable;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
 use Filament\Facades\Filament;
 use Filament\Http\Middleware\Authenticate;
@@ -29,6 +30,7 @@ class PortalPanelsProvider extends ServiceProvider
     public function boot(): void
     {
         Livewire::component('activate-representative', ActivateRepresentative::class);
+        Livewire::component('exams-table', ExamsTable::class);
     }
 
     public function register(): void

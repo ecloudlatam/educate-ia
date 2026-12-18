@@ -4,7 +4,9 @@ namespace App\Filament\Pages;
 
 use App\Filament\Academic\Links;
 use App\Models\Attempt;
+use App\Models\Institution;
 use App\Models\User;
+use App\Services\AccountInvitations;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
 use App\Services\Questionnaire;
@@ -16,6 +18,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Set;
+use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Tables;
 use Filament\Tables\Columns\TextColumn;
@@ -31,6 +34,8 @@ use Illuminate\Support\Str;
 class Workspace extends Page implements HasTable
 {
     use InteractsWithTable;
+
+    public int $examsVersion = 0;
 
     protected static string $view = 'filament.workspace';
 
@@ -62,39 +67,40 @@ class Workspace extends Page implements HasTable
         return $panel && (Filament::auth()->user()?->canAccessPanel($panel) ?? false);
     }
 
+    private function workspaceMode(): string
+    {
+        /** @var User|null $user */
+        $user = Filament::auth()->user();
+        if (! $user || $user->role === 'superuser') {
+            return 'administration';
+        }
+        if ($user->role === 'representative' && static::class === self::class) {
+            return 'representative';
+        }
+
+        return 'dashboard';
+    }
+
     protected function getViewData(): array
     {
         /** @var User $user */
         $user = Filament::auth()->user();
-        if ($user->role === 'superuser') {
-            return [
-                'content' => 'administration',
-                'institutions' => DB::table('institutions')
-                    ->leftJoin('users', function ($join) {
-                        $join->on('users.institution_id', '=', 'institutions.id')->where('users.role', 'representative');
-                    })
-                    ->orderBy('institutions.name')
-                    ->get(['institutions.name', 'users.name as representative', 'users.email', 'users.id as representative_id', 'users.pending_activation']),
-            ];
+        $mode = $this->workspaceMode();
+        if ($mode === 'administration') {
+            return ['content' => 'administration'];
         }
 
-        $tenant = $user->institution_id;
-        $institution = DB::table('institutions')->find($tenant);
-        if ($user->role === 'representative' && static::class === self::class) {
+        $institution = DB::table('institutions')->find($user->institution_id);
+        if ($mode === 'representative') {
             return [
                 'content' => 'representative',
                 'institution' => $institution,
-                'teachers' => User::query()->where('institution_id', $tenant)
-                    ->where('role', 'teacher')->orderBy('teacher_group')->orderBy('name')->get(),
             ];
         }
-
-        $library = new Practices($user);
 
         return [
             'content' => 'dashboard',
             'institution' => $institution,
-            'exams' => $user->can('exams.manage') ? $library->exams()->join('users', 'users.id', '=', 'exams.user_id')->latest('exams.id')->get(['exams.*', 'users.name']) : [],
         ];
     }
 
@@ -182,6 +188,25 @@ class Workspace extends Page implements HasTable
             ->all();
     }
 
+    private function availableTeacherGroups(): array
+    {
+        /** @var User|null $user */
+        $user = Filament::auth()->user();
+        if (! $user) {
+            return [];
+        }
+
+        return User::query()
+            ->where('institution_id', $user->institution_id)
+            ->where('role', 'teacher')
+            ->whereNotNull('teacher_group')
+            ->where('teacher_group', '!=', '')
+            ->distinct()
+            ->orderBy('teacher_group')
+            ->pluck('teacher_group', 'teacher_group')
+            ->all();
+    }
+
     public function reportPdfUrl(): string
     {
         $params = array_filter([
@@ -195,6 +220,194 @@ class Workspace extends Page implements HasTable
     }
 
     public function table(Table $table): Table
+    {
+        return match ($this->workspaceMode()) {
+            'administration' => $this->institutionsTable($table),
+            'representative' => $this->teachersTable($table),
+            default => $this->attemptsTable($table),
+        };
+    }
+
+    private function institutionsTable(Table $table): Table
+    {
+        return $table
+            ->heading('Instituciones registradas')
+            ->description('Cada enlace de activación dura 24 horas. Puedes reenviar una invitación un minuto después del último envío.')
+            ->query(fn (): Builder => Institution::query()
+                ->leftJoin('users', function ($join) {
+                    $join->on('users.institution_id', '=', 'institutions.id')->where('users.role', 'representative');
+                })
+                ->select([
+                    'institutions.*',
+                    'users.name as representative_name',
+                    'users.email as representative_email',
+                    'users.id as representative_id',
+                    'users.pending_activation',
+                ]))
+            ->defaultSort('institutions.name', 'asc')
+            ->searchable()
+            ->searchPlaceholder('Buscar institución, representante o correo…')
+            ->columns([
+                TextColumn::make('name')
+                    ->label('Institución')
+                    ->weight('semibold')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(institutions.name) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('representative_name')
+                    ->label('Representante')
+                    ->placeholder('Sin asignar')
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(users.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('representative_email')
+                    ->label('Correo')
+                    ->placeholder('—')
+                    ->copyable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(users.email, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('status_label')
+                    ->label('Estado')
+                    ->badge()
+                    ->state(fn (Institution $record): string => $record->pending_activation
+                        ? 'Pendiente de activación'
+                        : ($record->representative_id ? 'Cuenta activa' : 'Sin representante'))
+                    ->color(fn (string $state): string => match ($state) {
+                        'Cuenta activa' => 'success',
+                        'Pendiente de activación' => 'warning',
+                        default => 'gray',
+                    }),
+            ])
+            ->filters([
+                SelectFilter::make('status')
+                    ->label('Estado')
+                    ->placeholder('Todos')
+                    ->options([
+                        'active' => 'Cuenta activa',
+                        'pending' => 'Pendiente de activación',
+                    ])
+                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
+                        'active' => $query->whereNotNull('users.id')->where('users.pending_activation', false),
+                        'pending' => $query->where('users.pending_activation', true),
+                        default => $query,
+                    }),
+            ], layout: FiltersLayout::AboveContent)
+            ->actions([
+                Tables\Actions\Action::make('resend')
+                    ->label('Reenviar invitación')
+                    ->icon('heroicon-o-paper-airplane')
+                    ->color('gray')
+                    ->visible(fn (Institution $record) => (bool) $record->pending_activation && $record->representative_id)
+                    ->action(function (Institution $record): void {
+                        $rep = User::query()->where('role', 'representative')->where('pending_activation', true)->findOrFail($record->representative_id);
+                        $result = app(AccountInvitations::class)->send($rep, 'Invitación reenviada.');
+                        $notification = Notification::make()->title($result['message']);
+                        $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                    }),
+            ])
+            ->paginated([10, 25, 50])
+            ->emptyStateHeading('Aún no hay instituciones')
+            ->emptyStateDescription('Usa «Crear institución» arriba para registrar la primera institución.');
+    }
+
+    private function teachersTable(Table $table): Table
+    {
+        /** @var User $actor */
+        $actor = Filament::auth()->user();
+
+        return $table
+            ->heading('Docentes')
+            ->description('Administra grupos y reenvía invitaciones pendientes.')
+            ->query(fn (): Builder => User::query()
+                ->where('institution_id', $actor->institution_id)
+                ->where('role', 'teacher'))
+            ->defaultSort('teacher_group', 'asc')
+            ->searchable()
+            ->searchPlaceholder('Buscar docente, correo o grupo…')
+            ->columns([
+                TextColumn::make('name')
+                    ->label('Docente')
+                    ->weight('semibold')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('email')
+                    ->label('Correo')
+                    ->copyable()
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.email) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('teacher_group')
+                    ->label('Grupo')
+                    ->badge()
+                    ->color('gray')
+                    ->placeholder('Sin grupo')
+                    ->sortable()
+                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(users.teacher_group, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+
+                TextColumn::make('status_label')
+                    ->label('Estado')
+                    ->badge()
+                    ->state(fn (User $record): string => $record->pending_activation ? 'Invitación pendiente' : 'Activo')
+                    ->color(fn (string $state): string => $state === 'Activo' ? 'success' : 'warning'),
+            ])
+            ->filters([
+                SelectFilter::make('teacher_group')
+                    ->label('Grupo')
+                    ->placeholder('Todos los grupos')
+                    ->searchable()
+                    ->options(fn () => $this->availableTeacherGroups()),
+
+                SelectFilter::make('status')
+                    ->label('Estado')
+                    ->placeholder('Todos')
+                    ->options([
+                        'active' => 'Activos',
+                        'pending' => 'Invitación pendiente',
+                    ])
+                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
+                        'active' => $query->where('pending_activation', false),
+                        'pending' => $query->where('pending_activation', true),
+                        default => $query,
+                    }),
+            ], layout: FiltersLayout::AboveContent)
+            ->filtersFormColumns(2)
+            ->actions([
+                Tables\Actions\Action::make('editGroup')
+                    ->label('Grupo')
+                    ->icon('heroicon-o-tag')
+                    ->color('gray')
+                    ->visible(fn () => auth()->user()->can('teachers.manage'))
+                    ->fillForm(fn (User $record) => ['teacher_group' => $record->teacher_group])
+                    ->form([
+                        TextInput::make('teacher_group')
+                            ->label('Grupo opcional')
+                            ->placeholder('Sin grupo')
+                            ->maxLength(80),
+                    ])
+                    ->action(function (User $record, array $data): void {
+                        abort_unless(auth()->user()->can('teachers.manage') && auth()->user()->institution_id === $record->institution_id && $record->role === 'teacher', 403);
+                        $record->forceFill(['teacher_group' => $data['teacher_group'] ?: null])->save();
+                        Notification::make()->success()->title('Grupo actualizado.')->send();
+                    }),
+
+                Tables\Actions\Action::make('resend')
+                    ->label('Reenviar invitación')
+                    ->icon('heroicon-o-paper-airplane')
+                    ->color('warning')
+                    ->visible(fn (User $record) => auth()->user()->can('teachers.manage') && (bool) $record->pending_activation)
+                    ->action(function (User $record): void {
+                        abort_unless(auth()->user()->can('teachers.manage') && auth()->user()->institution_id === $record->institution_id && $record->role === 'teacher' && $record->pending_activation, 403);
+                        $result = app(AccountInvitations::class)->send($record, 'Invitación reenviada.');
+                        $notification = Notification::make()->title($result['message']);
+                        $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                    }),
+            ])
+            ->paginated([10, 25, 50])
+            ->emptyStateHeading('Aún no hay docentes registrados')
+            ->emptyStateDescription('Usa «Invitar docente» arriba para añadir al equipo docente.');
+    }
+
+    private function attemptsTable(Table $table): Table
     {
         $tz = 'America/Guayaquil';
         $maxStrikes = app(ProctoringTracker::class)->maxStrikes();
@@ -351,9 +564,69 @@ class Workspace extends Page implements HasTable
 
     protected function getHeaderActions(): array
     {
-        if (auth()->user()->role === 'superuser' || ! auth()->user()->can('exams.manage') || (auth()->user()->role === 'representative' && static::class === self::class)) {
+        $mode = $this->workspaceMode();
+        if ($mode === 'administration') {
+            return [
+                Action::make('createInstitution')
+                    ->label('Crear institución')
+                    ->icon('heroicon-o-building-library')
+                    ->modalSubmitActionLabel('Crear y enviar invitación')
+                    ->form([
+                        TextInput::make('institution')->label('Nombre de la institución')->required()->maxLength(255)->unique('institutions', 'name'),
+                        TextInput::make('name')->label('Nombre del representante')->required()->maxLength(120),
+                        TextInput::make('email')->label('Correo del representante')->email()->required()->maxLength(255)->unique('users', 'email'),
+                    ])
+                    ->action(function (array $data): void {
+                        abort_unless(auth()->user()->mayUseWorkspace('superuser'), 403);
+                        $invitations = app(AccountInvitations::class);
+                        $representative = DB::transaction(function () use ($data, $invitations): User {
+                            $institution = DB::table('institutions')->insertGetId(['name' => $data['institution']]);
+
+                            return $invitations->createAccount([
+                                ...$data, 'password' => Str::random(48), 'pending_activation' => true,
+                            ], 'representative', $institution);
+                        });
+                        $result = $invitations->send($representative, 'Institución creada e invitación enviada.');
+                        $notification = Notification::make()->title($result['message']);
+                        $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                    }),
+            ];
+        }
+
+        if ($mode === 'representative') {
+            if (! auth()->user()->can('teachers.manage')) {
+                return [];
+            }
+
+            return [
+                Action::make('inviteTeacher')
+                    ->label('Invitar docente')
+                    ->icon('heroicon-o-user-plus')
+                    ->modalDescription('El docente recibirá un correo para crear su contraseña en las próximas 24 horas.')
+                    ->modalSubmitActionLabel('Enviar invitación')
+                    ->form([
+                        TextInput::make('name')->label('Nombre')->required()->maxLength(120),
+                        TextInput::make('email')->label('Correo')->email()->required()->maxLength(255)->unique('users', 'email'),
+                        TextInput::make('teacher_group')->label('Grupo opcional')->maxLength(80),
+                    ])
+                    ->action(function (array $data): void {
+                        $actor = auth()->user();
+                        abort_unless($actor->mayUseWorkspace('representative'), 403);
+                        $invitations = app(AccountInvitations::class);
+                        $teacher = $invitations->createAccount([
+                            ...$data, 'password' => Str::random(48), 'pending_activation' => true,
+                        ], 'teacher', (int) $actor->institution_id);
+                        $result = $invitations->send($teacher, 'Invitación docente enviada.');
+                        $notification = Notification::make()->title($result['message']);
+                        $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                    }),
+            ];
+        }
+
+        if (! auth()->user()->can('exams.manage')) {
             return [];
         }
+
         $help = [
             'scenario' => 'Describe la situación y el objetivo que verá el participante antes de responder.',
             'questions' => 'Una pregunta por línea, sin respuestas. ElevenLabs las leerá en este orden. Hay 60 segundos para responder cada una.',
@@ -384,6 +657,9 @@ class Workspace extends Page implements HasTable
             Questionnaire::checkExpected($data['questions'], $data['expected'] ?? null);
             $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
             DB::table('exams')->insert([...$data, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
+            $this->examsVersion++;
+            $this->dispatch('exams-updated');
+            Notification::make()->success()->title('Evaluación creada.')->send();
         })];
     }
 
