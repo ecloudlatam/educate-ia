@@ -63,6 +63,11 @@ class PortalPanelsProvider extends ServiceProvider
             ->authMiddleware([Authenticate::class]);
 
         if ($role !== 'superuser') {
+            $panel->navigationGroups([
+                'Organización',
+                'Evaluaciones',
+                'Biblioteca',
+            ]);
             $panel->discoverPages(in: app_path('Filament/Academic'), for: 'App\\Filament\\Academic');
             $panel->routes(fn () => Route::get('/activar/{user}/{token}', ActivateRepresentative::class)
                 ->middleware('throttle:8,1,representative-activation')->name('invitation'));

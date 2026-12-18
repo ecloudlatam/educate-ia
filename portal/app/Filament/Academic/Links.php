@@ -24,9 +24,11 @@ class Links extends AcademicPage implements HasTable
 
     protected static ?string $title = 'Historial de enlaces';
 
+    protected static ?string $navigationGroup = 'Evaluaciones';
+
     protected static ?string $navigationIcon = 'heroicon-o-link';
 
-    protected static ?int $navigationSort = 4;
+    protected static ?int $navigationSort = 2;
 
     protected static string $view = 'filament.links';
 

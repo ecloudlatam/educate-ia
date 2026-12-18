@@ -349,6 +349,18 @@ class PublicPracticeTest extends TestCase
         $this->assertSame([$accountingGroupId], $teacherA->groupIds());
         $this->assertSame([$accountingGroupId], $teacherB->groupIds());
 
+        // Representative can also invite a new professional directly from Grupos
+        Livewire::test(Groups::class)
+            ->callAction('inviteProfessional', [
+                'name' => 'Nuevo Evaluador',
+                'email' => 'evaluador@example.test',
+                'group_ids' => [$accountingGroupId],
+            ])
+            ->assertHasNoActionErrors();
+        $invited = User::query()->where('email', 'evaluador@example.test')->sole();
+        $this->assertSame([$accountingGroupId], $invited->groupIds());
+        $this->get('/representante/groups')->assertOk()->assertSee('Organización')->assertSee('Biblioteca')->assertSee('Nuevo Evaluador');
+
         // Teacher A creates an exam in Contabilidad using the accounting template
         $tpl = TeachingExamples::fields('exam', 'accounting');
         $this->assertStringContainsString('Contabilidad', $tpl['title']);

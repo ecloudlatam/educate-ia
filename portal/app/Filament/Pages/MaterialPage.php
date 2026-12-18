@@ -29,6 +29,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 {
     use InteractsWithTable;
 
+    protected static ?string $navigationGroup = 'Biblioteca';
+
     protected static string $view = 'filament.materials';
 
     protected function records()

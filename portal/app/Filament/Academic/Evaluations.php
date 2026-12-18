@@ -16,6 +16,16 @@ class Evaluations extends Workspace
         return 'Evaluaciones';
     }
 
+    public static function getNavigationGroup(): ?string
+    {
+        return 'Evaluaciones';
+    }
+
+    public static function getNavigationSort(): ?int
+    {
+        return 1;
+    }
+
     protected static ?string $navigationIcon = 'heroicon-o-microphone';
 
     public static function canAccess(): bool

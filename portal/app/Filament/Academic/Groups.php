@@ -5,6 +5,7 @@ namespace App\Filament\Academic;
 use App\Filament\Pages\AcademicPage;
 use App\Models\Group;
 use App\Models\User;
+use App\Services\AccountInvitations;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -17,6 +18,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class Groups extends AcademicPage implements HasTable
@@ -25,9 +27,11 @@ class Groups extends AcademicPage implements HasTable
 
     protected static ?string $title = 'Grupos';
 
+    protected static ?string $navigationGroup = 'Organización';
+
     protected static ?string $navigationIcon = 'heroicon-o-user-group';
 
-    protected static ?int $navigationSort = 0;
+    protected static ?int $navigationSort = 1;
 
     protected static string $view = 'filament.groups';
 
@@ -158,6 +162,33 @@ class Groups extends AcademicPage implements HasTable
                     ->color('gray'),
             ])
             ->actions([
+                Tables\Actions\Action::make('addProfessional')
+                    ->label('Nuevo profesional')
+                    ->icon('heroicon-o-user-plus')
+                    ->color('primary')
+                    ->visible(fn () => $canManage)
+                    ->modalHeading(fn (Group $record) => 'Invitar profesional a '.$record->name)
+                    ->modalDescription('El profesional recibirá un correo para activar su cuenta y quedará asignado automáticamente a este grupo.')
+                    ->modalSubmitActionLabel('Crear e invitar')
+                    ->form([
+                        TextInput::make('name')->label('Nombre completo')->required()->maxLength(120),
+                        TextInput::make('email')->label('Correo electrónico')->email()->required()->maxLength(255)->unique('users', 'email'),
+                    ])
+                    ->action(function (Group $record, array $data): void {
+                        abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id, 403);
+                        $invitations = app(AccountInvitations::class);
+                        $member = $invitations->createAccount([
+                            'name' => trim($data['name']),
+                            'email' => $data['email'],
+                            'password' => Str::random(48),
+                            'pending_activation' => true,
+                        ], 'teacher', (int) $record->institution_id);
+                        $member->syncInstitutionGroups([$record->id]);
+                        $result = $invitations->send($member, 'Profesional creado y asignado al grupo.');
+                        $notification = Notification::make()->title($result['message']);
+                        $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                    }),
+
                 Tables\Actions\Action::make('edit')
                     ->label('Editar / Miembros')
                     ->icon('heroicon-o-pencil-square')
@@ -222,6 +253,43 @@ class Groups extends AcademicPage implements HasTable
         }
 
         return [
+            Action::make('inviteProfessional')
+                ->label('Invitar profesional')
+                ->icon('heroicon-o-user-plus')
+                ->color('gray')
+                ->modalDescription('Crea un docente o profesional y asígnalo de inmediato a uno o varios grupos.')
+                ->modalSubmitActionLabel('Crear e invitar')
+                ->form([
+                    TextInput::make('name')->label('Nombre completo')->required()->maxLength(120),
+                    TextInput::make('email')->label('Correo electrónico')->email()->required()->maxLength(255)->unique('users', 'email'),
+                    Select::make('group_ids')
+                        ->label('Grupos asignados')
+                        ->multiple()
+                        ->searchable()
+                        ->options(fn () => DB::table('groups')
+                            ->where('institution_id', auth()->user()->institution_id)
+                            ->orderBy('name')
+                            ->pluck('name', 'id')
+                            ->all())
+                        ->helperText('El profesional tendrá acceso a todas las evaluaciones de los grupos seleccionados.'),
+                ])
+                ->action(function (array $data): void {
+                    abort_unless($this->canManageGroups(), 403);
+                    $invitations = app(AccountInvitations::class);
+                    $member = $invitations->createAccount([
+                        'name' => trim($data['name']),
+                        'email' => $data['email'],
+                        'password' => Str::random(48),
+                        'pending_activation' => true,
+                    ], 'teacher', (int) auth()->user()->institution_id);
+                    if (! empty($data['group_ids'])) {
+                        $member->syncInstitutionGroups($data['group_ids']);
+                    }
+                    $result = $invitations->send($member, 'Profesional invitado correctamente.');
+                    $notification = Notification::make()->title($result['message']);
+                    $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
+                }),
+
             Action::make('createGroup')
                 ->label('Crear grupo')
                 ->icon('heroicon-o-plus')

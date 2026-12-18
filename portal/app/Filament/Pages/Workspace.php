@@ -55,6 +55,23 @@ class Workspace extends Page implements HasTable
         };
     }
 
+    public static function getNavigationGroup(): ?string
+    {
+        return match (Filament::getCurrentPanel()?->getId()) {
+            'superuser' => null,
+            'representative' => 'Organización',
+            default => 'Evaluaciones',
+        };
+    }
+
+    public static function getNavigationSort(): ?int
+    {
+        return match (Filament::getCurrentPanel()?->getId()) {
+            'representative' => 2,
+            default => 1,
+        };
+    }
+
     public function getTitle(): string
     {
         return static::getNavigationLabel();
