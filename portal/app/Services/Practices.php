@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Group;
 use App\Models\User;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +20,10 @@ class Practices
         $query->where("{$table}.institution_id", $actor->institution_id);
         if ($actor->role === 'teacher') {
             $groupIds = $actor->groupIds();
+            $generalId = Group::generalIdForInstitution($actor->institution_id);
+            if ($generalId !== null && ! in_array($generalId, $groupIds, true)) {
+                $groupIds[] = $generalId;
+            }
             $query->where(function ($scope) use ($table, $actor, $groupIds) {
                 if ($groupIds !== []) {
                     $scope->whereIn("{$table}.group_id", $groupIds);
@@ -41,10 +46,15 @@ class Practices
     {
         $query = DB::table('groups')
             ->where('institution_id', $this->actor->institution_id)
+            ->orderByDesc('is_general')
             ->orderBy('name');
 
         if ($this->actor->role === 'teacher') {
             $ids = $this->actor->groupIds();
+            $generalId = Group::generalIdForInstitution($this->actor->institution_id);
+            if ($generalId !== null && ! in_array($generalId, $ids, true)) {
+                $ids[] = $generalId;
+            }
             if ($ids === []) {
                 return [];
             }
@@ -54,14 +64,30 @@ class Practices
         return $query->pluck('name', 'id')->all();
     }
 
-    public function resolveGroupId(mixed $groupId): ?int
+    public function resolveGroupId(mixed $groupId = null): ?int
     {
         $id = $groupId !== null && $groupId !== '' ? (int) $groupId : null;
         if ($id === null) {
+            if ($this->actor->role === 'representative') {
+                return $this->actor->institution_id
+                    ? Group::ensureGeneralForInstitution((int) $this->actor->institution_id)
+                    : null;
+            }
+
             if ($this->actor->role === 'teacher') {
                 $ids = $this->actor->groupIds();
+                if ($ids === []) {
+                    return null;
+                }
 
-                return count($ids) === 1 ? $ids[0] : null;
+                $preferred = DB::table('groups')
+                    ->where('institution_id', $this->actor->institution_id)
+                    ->whereIn('id', $ids)
+                    ->orderBy('is_general')
+                    ->orderBy('id')
+                    ->value('id');
+
+                return $preferred ? (int) $preferred : $ids[0];
             }
 
             return null;

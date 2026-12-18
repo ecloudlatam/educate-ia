@@ -198,14 +198,13 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->icon('heroicon-o-pencil-square')
                     ->form($this->fields())
                     ->fillForm(fn (Material $record) => [
-                        'group_id' => $record->group_id,
                         'document' => $record->document ? mb_substr((string) $record->document, 0, 32000) : null,
                         'expected' => $record->expected,
                         ...($record->details ? json_decode($record->details, true) : ['title' => $record->title, 'body' => $record->body]),
                     ])
                     ->action(function (Material $record, array $data): void {
                         $this->records()->where('materials.id', $record->id)->update([
-                            ...$this->prepare($data),
+                            ...$this->prepare($data, includeGroup: false),
                             'parse_job' => null,
                             'updated_at' => now(),
                         ]);
@@ -262,11 +261,6 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
     protected function getHeaderActions(): array
     {
-        $groupOptions = $this->library()->groupOptions();
-        $defaultGroupId = auth()->user()->role === 'teacher' && count($groupOptions) === 1
-            ? (int) array_key_first($groupOptions)
-            : null;
-
         return [
             Action::make('create')
                 ->label(static::LABEL)
@@ -284,13 +278,6 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         ->helperText('Usa un nombre identificable (ej. Biología General · Edición 2026) para elegir capítulos o generar preguntas.')
                         ->required()
                         ->maxLength(150),
-                    Select::make('group_id')
-                        ->label('Grupo')
-                        ->placeholder('Personal / sin grupo')
-                        ->searchable()
-                        ->options($groupOptions)
-                        ->default($defaultGroupId)
-                        ->visible($groupOptions !== []),
                     Select::make('tier')
                         ->label('Modo de extracción LlamaParse')
                         ->options([
@@ -317,7 +304,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->action(function (array $data): void {
                     abort_unless(static::KIND === 'questions', 403);
                     $library = $this->library();
-                    $groupId = $library->resolveGroupId($data['group_id'] ?? null);
+                    $groupId = $library->resolveGroupId(null);
                     try {
                         $result = app(Questionnaire::class)->upload($data['file'], [
                             'tier' => $data['tier'] ?? 'cost_effective',
@@ -397,14 +384,6 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         ->required()
                         ->maxLength(150),
 
-                    Select::make('group_id')
-                        ->label('Grupo')
-                        ->placeholder('Personal / sin grupo')
-                        ->searchable()
-                        ->options($groupOptions)
-                        ->default($defaultGroupId)
-                        ->visible($groupOptions !== []),
-
                     CheckboxList::make('question_types')
                         ->label('Nodos del grafo a ejecutar (uno por tipo de pregunta)')
                         ->options(QuestionGraph::QUESTION_TYPES)
@@ -422,7 +401,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     $library = $this->library();
                     $sourceId = (int) $data['source_material_id'];
                     abort_unless($this->records()->where('materials.id', $sourceId)->exists(), 404);
-                    $groupId = $library->resolveGroupId($data['group_id'] ?? null);
+                    $groupId = $library->resolveGroupId(null);
 
                     try {
                         $summary = app(QuestionGraph::class)->run([
@@ -468,20 +447,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             'rubric' => ['de la rúbrica', 'Explica qué evidencia debe buscar quien califica. Puedes escribir toda la guía aquí o desglosar los puntos debajo.', 'Valora la precisión del procedimiento y la claridad de la respuesta.'],
             'questions' => ['del cuestionario', 'Escribe una pregunta por línea, en el orden de la llamada. Cada turno dura 60 segundos. Omite las respuestas.', '¿Cómo verificarías el resultado?'],
         };
-        $groupOptions = $this->library()->groupOptions();
-        $defaultGroupId = auth()->user()->role === 'teacher' && count($groupOptions) === 1
-            ? (int) array_key_first($groupOptions)
-            : null;
         $fields = [
             TextInput::make('title')->label('Nombre '.$noun)->helperText('Este nombre aparece en la biblioteca al preparar una evaluación. Incluye la materia y el tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
-            Select::make('group_id')
-                ->label('Grupo')
-                ->placeholder('Personal / sin grupo')
-                ->searchable()
-                ->options($groupOptions)
-                ->default($defaultGroupId)
-                ->visible($groupOptions !== [])
-                ->helperText('Los materiales asignados a un grupo se comparten con todos sus miembros.'),
             Textarea::make('body')->label(static::FIELD)->helperText($help)->placeholder($hint)->required()->rows(5)->maxLength(static::KIND === 'scenario' ? 3400 : 16000),
         ];
         if (static::KIND === 'questions') {
@@ -503,7 +470,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return $fields;
     }
 
-    private function prepare(array $data): array
+    private function prepare(array $data, bool $includeGroup = true): array
     {
         if (! empty($data['criteria']) && collect($data['criteria'])->sum('points') != 100) {
             throw ValidationException::withMessages(['mountedActionsData.0.criteria' => 'Ajusta los puntos para que sumen 100.']);
@@ -519,10 +486,10 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             throw ValidationException::withMessages(['mountedActionsData.0.body' => 'Reduce el contenido total a 16 000 caracteres.']);
         }
 
-        $groupId = $this->library()->resolveGroupId($data['group_id'] ?? null);
         unset($data['group_id']);
+        $groupField = $includeGroup ? ['group_id' => $this->library()->resolveGroupId(null)] : [];
 
-        return [...$extra, 'group_id' => $groupId, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
+        return [...$extra, ...$groupField, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
     }
 
     private function saveMaterial(array $data): int
@@ -553,7 +520,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ...($row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body]),
                 ];
             })
-            ->action(fn (array $arguments, array $data) => $this->records()->where('id', $arguments['id'])->update([...$this->prepare($data), 'parse_job' => null, 'updated_at' => now()]));
+            ->action(fn (array $arguments, array $data) => $this->records()->where('id', $arguments['id'])->update([...$this->prepare($data, includeGroup: false), 'parse_job' => null, 'updated_at' => now()]));
     }
 
     public function refreshDocument(int $id): void

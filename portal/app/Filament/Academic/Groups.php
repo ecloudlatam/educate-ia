@@ -126,7 +126,7 @@ class Groups extends AcademicPage implements HasTable
                 ? 'Crea grupos, asigna profesionales y otorga visibilidad global sobre todas las evaluaciones, materiales e intentos de cada grupo.'
                 : 'Todos los miembros de cada grupo pueden crear y ver las evaluaciones, materiales e intentos de su grupo.')
             ->query(fn (): Builder => $this->tableQuery())
-            ->defaultSort('groups.name', 'asc')
+            ->defaultSort('groups.is_general', 'desc')
             ->searchable()
             ->searchPlaceholder('Buscar grupo o descripción…')
             ->columns([
@@ -137,7 +137,8 @@ class Groups extends AcademicPage implements HasTable
                     ->searchable(query: fn (Builder $q, string $search) => $q
                         ->orWhereRaw('lower(groups.name) like ?', ['%'.mb_strtolower($search).'%'])
                         ->orWhereRaw('lower(coalesce(groups.description, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
-                    ->description(fn (Group $record) => $record->description ?: 'Sin descripción'),
+                    ->formatStateUsing(fn (string $state, Group $record): string => $record->is_general ? "{$state} (Principal)" : $state)
+                    ->description(fn (Group $record) => $record->description ?: ($record->is_general ? 'Grupo principal · visible para toda la institución' : 'Sin descripción')),
 
                 TextColumn::make('members_list')
                     ->label('Profesionales')
@@ -229,11 +230,11 @@ class Groups extends AcademicPage implements HasTable
                     ->label('Eliminar')
                     ->icon('heroicon-o-trash')
                     ->color('danger')
-                    ->visible(fn () => $canManage)
+                    ->visible(fn (Group $record) => $canManage && ! $record->is_general)
                     ->requiresConfirmation()
                     ->modalDescription('Se desvincularán los profesionales del grupo. Las evaluaciones e intentos históricos se conservan.')
                     ->action(function (Group $record): void {
-                        abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id, 403);
+                        abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id && ! $record->is_general, 403);
                         $this->syncGroupMembers($record, []);
                         $record->delete();
                         Notification::make()->success()->title('Grupo eliminado.')->send();

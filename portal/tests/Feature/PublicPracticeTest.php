@@ -371,7 +371,6 @@ class PublicPracticeTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
         Livewire::test(Workspace::class)
             ->callAction('createExam', [
-                'group_id' => $accountingGroupId,
                 'title' => $tpl['title'],
                 'syllabus' => $tpl['syllabus'],
                 'scenario' => $tpl['scenario'],
@@ -382,7 +381,9 @@ class PublicPracticeTest extends TestCase
             ])
             ->assertHasNoActionErrors();
 
-        $examId = DB::table('exams')->sole()->id;
+        $exam = DB::table('exams')->sole();
+        $this->assertSame($accountingGroupId, (int) $exam->group_id);
+        $examId = $exam->id;
         $linkUrl = (new Practices($teacherA))->publish($examId, 24);
         $attemptId = DB::table('attempts')->insertGetId([
             'exam_id' => $examId,
@@ -407,6 +408,51 @@ class PublicPracticeTest extends TestCase
         $this->get(route('attempts.review', $attemptId))->assertNotFound();
         $this->get(route('attempts.pdf', $attemptId))->assertNotFound();
         $this->assertNotEmpty($linkUrl);
+
+        // Representative creates a scenario & rubric -> auto-assigned to General group, visible to ALL teachers
+        $this->actingAs($rep);
+        Filament::setCurrentPanel(Filament::getPanel('representative'));
+        Livewire::test(\App\Filament\Academic\Scenarios::class)
+            ->callAction('create', [
+                'title' => 'Escenario Institucional General',
+                'body' => 'Caso transversal para toda la institución.',
+                'goal' => 'Demostrar dominio transversal.',
+            ])
+            ->assertHasNoActionErrors();
+        Livewire::test(\App\Filament\Academic\Rubrics::class)
+            ->callAction('create', [
+                'title' => 'Rúbrica Institucional General',
+                'body' => 'Rúbrica estándar para toda la institución.',
+            ])
+            ->assertHasNoActionErrors();
+
+        $generalGroupId = \App\Models\Group::generalIdForInstitution($tenant);
+        $this->assertNotNull($generalGroupId);
+        $this->assertDatabaseHas('materials', ['title' => 'Escenario Institucional General', 'group_id' => $generalGroupId]);
+        $this->assertDatabaseHas('materials', ['title' => 'Rúbrica Institucional General', 'group_id' => $generalGroupId]);
+
+        // Teacher A creates a group-scoped scenario without selecting a group -> auto-assigned to Contabilidad
+        $this->actingAs($teacherA);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::test(\App\Filament\Academic\Scenarios::class)
+            ->callAction('create', [
+                'title' => 'Escenario Privado Contabilidad',
+                'body' => 'Solo para docentes de Contabilidad.',
+                'goal' => 'Validar partida doble.',
+            ])
+            ->assertHasNoActionErrors();
+        $this->assertDatabaseHas('materials', ['title' => 'Escenario Privado Contabilidad', 'group_id' => $accountingGroupId]);
+
+        // Teacher C (Química) sees General items from Representative, but NEVER Contabilidad items
+        $this->actingAs($teacherC)->get('/docente/scenarios')->assertOk()
+            ->assertSee('Escenario Institucional General')
+            ->assertDontSee('Escenario Privado Contabilidad');
+        $this->actingAs($teacherC)->get('/docente/rubrics')->assertOk()
+            ->assertSee('Rúbrica Institucional General');
+        // Representative has global visibility across General + Contabilidad
+        $this->actingAs($rep)->get('/representante/scenarios')->assertOk()
+            ->assertSee('Escenario Institucional General')
+            ->assertSee('Escenario Privado Contabilidad');
 
         // Printable questionnaire PDF (Student exam + Teacher key) with structured types
         $matId = DB::table('materials')->insertGetId([

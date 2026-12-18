@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Filament\Pages\Workspace;
+use App\Models\Group;
 use App\Models\User;
 use App\Services\AccountInvitations;
 use Filament\Facades\Filament;
@@ -37,10 +38,14 @@ class AdministrationController extends Controller
 
         $representative = DB::transaction(function () use ($data, $invitations): User {
             $institution = DB::table('institutions')->insertGetId(['name' => $data['institution']]);
+            $generalGroupId = Group::ensureGeneralForInstitution($institution);
 
-            return $invitations->createAccount([
+            $rep = $invitations->createAccount([
                 ...$data, 'password' => Str::random(48), 'pending_activation' => true,
             ], 'representative', $institution);
+            $rep->syncInstitutionGroups([$generalGroupId]);
+
+            return $rep;
         });
 
         return $this->respondInvitation($invitations->send($representative, 'Institución creada e invitación enviada.'));

@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Filament\Academic\Links;
 use App\Models\Attempt;
+use App\Models\Group;
 use App\Models\Institution;
 use App\Models\User;
 use App\Services\AccountInvitations;
@@ -631,10 +632,14 @@ class Workspace extends Page implements HasTable
                         $invitations = app(AccountInvitations::class);
                         $representative = DB::transaction(function () use ($data, $invitations): User {
                             $institution = DB::table('institutions')->insertGetId(['name' => $data['institution']]);
+                            $generalGroupId = Group::ensureGeneralForInstitution($institution);
 
-                            return $invitations->createAccount([
+                            $rep = $invitations->createAccount([
                                 ...$data, 'password' => Str::random(48), 'pending_activation' => true,
                             ], 'representative', $institution);
+                            $rep->syncInstitutionGroups([$generalGroupId]);
+
+                            return $rep;
                         });
                         $result = $invitations->send($representative, 'Institución creada e invitación enviada.');
                         $notification = Notification::make()->title($result['message']);
@@ -693,20 +698,8 @@ class Workspace extends Page implements HasTable
             'questions' => 'Una pregunta por línea, sin respuestas. ElevenLabs las leerá en este orden. Hay 60 segundos para responder cada una.',
             'rubric' => 'Indica cómo calificar las respuestas sobre 100. Solo se muestra a quien revisa la evaluación.',
         ];
-        $groupOptions = $this->library()->groupOptions();
-        $defaultGroupId = auth()->user()->role === 'teacher' && count($groupOptions) === 1
-            ? (int) array_key_first($groupOptions)
-            : null;
         $fields = [
             TeachingExamples::selector('exam'),
-            Select::make('group_id')
-                ->label('Grupo')
-                ->placeholder('Personal / sin grupo')
-                ->searchable()
-                ->options($groupOptions)
-                ->default($defaultGroupId)
-                ->visible($groupOptions !== [])
-                ->helperText('Todos los profesionales de este grupo podrán ver esta evaluación, sus enlaces y sus intentos.'),
             TextInput::make('title')->label('Título de la evaluación')->helperText('Aparece al abrir el enlace público y en el historial. Incluye materia y tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
             Textarea::make('syllabus')->label('Temario')->helperText('Enumera los contenidos que se evaluarán. Usa esta guía para elegir las preguntas.')->placeholder('Ecuación contable, partida doble, libro diario y balance general.')->required()->maxLength(4000),
         ];
@@ -757,7 +750,7 @@ class Workspace extends Page implements HasTable
 
         return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->action(function (array $data) {
             $library = $this->library();
-            $groupId = $library->resolveGroupId($data['group_id'] ?? null);
+            $groupId = $library->resolveGroupId(null);
             unset($data['group_id']);
             Questionnaire::checkExpected($data['questions'], $data['expected'] ?? null);
             $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
