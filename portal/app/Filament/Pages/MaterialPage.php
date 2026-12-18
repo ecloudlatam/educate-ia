@@ -180,6 +180,19 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->visible(fn (Material $record) => $isDocuments && filled($record->parse_job))
                     ->action(fn (Material $record) => $this->refreshDocument((int) $record->id)),
 
+                Tables\Actions\Action::make('reindexSections')
+                    ->label('Re-indexar índice')
+                    ->icon('heroicon-o-funnel')
+                    ->color('info')
+                    ->visible(fn (Material $record) => $isDocuments && empty($record->parse_job) && ((int) $record->page_count > 0 || filled($record->document)))
+                    ->action(function (Material $record): void {
+                        $summary = app(BookIndexer::class)->reindexFromStoredChunks((int) $record->id);
+                        Notification::make()
+                            ->success()
+                            ->title("Índice reconstruido ({$summary['sections_count']} secciones · 0 créditos)")
+                            ->send();
+                    }),
+
                 Tables\Actions\Action::make('edit')
                     ->label('Editar')
                     ->icon('heroicon-o-pencil-square')
@@ -197,6 +210,30 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             'updated_at' => now(),
                         ]);
                         Notification::make()->success()->title('Cambios guardados.')->send();
+                    }),
+
+                Tables\Actions\Action::make('delete')
+                    ->label('Eliminar')
+                    ->icon('heroicon-o-trash')
+                    ->color('danger')
+                    ->requiresConfirmation()
+                    ->modalHeading('¿Eliminar elemento de la biblioteca?')
+                    ->modalDescription('Se borrará este documento junto con sus secciones, fragmentos e imágenes indexadas.')
+                    ->action(function (Material $record): void {
+                        $imagePaths = DB::table('book_images')
+                            ->where('material_id', $record->id)
+                            ->pluck('storage_path')
+                            ->all();
+                        foreach ($imagePaths as $path) {
+                            if (filled($path)) {
+                                \Illuminate\Support\Facades\Storage::disk('local')->delete((string) $path);
+                            }
+                        }
+                        DB::table('book_images')->where('material_id', $record->id)->delete();
+                        DB::table('book_chunks')->where('material_id', $record->id)->delete();
+                        DB::table('book_sections')->where('material_id', $record->id)->delete();
+                        $this->records()->where('materials.id', $record->id)->delete();
+                        Notification::make()->success()->title('Elemento eliminado de la biblioteca.')->send();
                     }),
             ])
             ->paginated([10, 25, 50])

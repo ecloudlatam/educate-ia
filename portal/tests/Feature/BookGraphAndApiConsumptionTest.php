@@ -464,4 +464,64 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->assertStringNotContainsString('Portafolio Mentor', $slice['text']);
         $this->assertStringNotContainsString('ISBN', $slice['text']);
     }
+
+    public function test_book_indexer_cleans_textbook_badges_curricular_codes_markdown_and_sums_parent_tokens(): void
+    {
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant, 'teacher');
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $teacher->id,
+            'kind' => 'questions',
+            'title' => 'Lengua y Literatura 6',
+            'body' => '',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $indexer = app(\App\Services\BookIndexer::class);
+        $indexer->indexPages($materialId, [
+            ['page' => 1, 'markdown' => "# LENGUA Y LITERATURA\n## LIBRO RESUELTO\n# 6"],
+            ['page' => 5, 'markdown' => "## Maya Ediciones: sembrando educación en Ecuador\nPortafolio Mentor para docentes."],
+            ['page' => 7, 'markdown' => "## Secciones flotantes\nDescripción de recuadros laterales del libro."],
+            ['page' => 10, 'markdown' => "## LL.3.1.1.\nEvaluación diagnóstica inicial.\n## LL.3.2.4.\nOtra destreza preliminar."],
+            ['page' => 12, 'markdown' => "# Unidad 1** **Palabras para guardar las tradiciones\nIntroducción a las tradiciones orales del Ecuador y su valor cultural en las comunidades andinas y costeras."],
+            ['page' => 15, 'markdown' => "## La tradición oral y la leyenda\n".str_repeat('Las leyendas ecuatorianas transmiten identidad, historia y memoria colectiva de generación en generación. ', 6)."\n## Mi experiencia\nPregunta breve.\n## 🤣 **Competencia socioemocional\nReflexión corta.\n## ✝️ **Competencia matemática\nDato breve.\n## Caja repetida\nContenido 1."],
+            ['page' => 20, 'markdown' => "## El diálogo y la escucha activa\n".str_repeat('Dialogar con respeto permite intercambiar argumentos claros y construir acuerdos entre participantes. ', 6)."\n## Aprendo\nNota breve.\n## Caja repetida\nContenido 2."],
+            ['page' => 24, 'markdown' => "## Caja repetida\nContenido 3.\n## Soy capaz\nCorto."],
+            ['page' => 30, 'markdown' => "# Unidad 2** **Leer para comprender el mundo\n".str_repeat('La lectura inferencial permite deducir ideas implícitas a partir de pistas textuales y contextuales. ', 6)],
+        ]);
+
+        $options = $indexer->sectionOptions($materialId);
+        $joined = implode("\n", $options);
+
+        $this->assertStringContainsString('Unidad 1 Palabras para guardar las tradiciones (págs. 12–29', $joined);
+        $this->assertStringContainsString('La tradición oral y la leyenda', $joined);
+        $this->assertStringContainsString('El diálogo y la escucha activa', $joined);
+        $this->assertStringContainsString('Unidad 2 Leer para comprender el mundo', $joined);
+
+        $this->assertStringNotContainsString('**', $joined);
+        $this->assertStringNotContainsString('Secciones flotantes', $joined);
+        $this->assertStringNotContainsString('Maya Ediciones', $joined);
+        $this->assertStringNotContainsString('LIBRO RESUELTO', $joined);
+        $this->assertStringNotContainsString('LL.3.1.1', $joined);
+        $this->assertStringNotContainsString('Competencia socioemocional', $joined);
+        $this->assertStringNotContainsString('Competencia matemática', $joined);
+        $this->assertStringNotContainsString('Mi experiencia', $joined);
+        $this->assertStringNotContainsString('Aprendo', $joined);
+        $this->assertStringNotContainsString('Caja repetida', $joined);
+
+        $unitOne = DB::table('book_sections')
+            ->where('material_id', $materialId)
+            ->where('title', 'Unidad 1 Palabras para guardar las tradiciones')
+            ->first();
+        $this->assertNotNull($unitOne);
+        $this->assertGreaterThan(300, (int) $unitOne->token_estimate);
+
+        // Zero-credit reindex rebuilds cleanly from stored book_chunks without external calls
+        Http::preventStrayRequests();
+        $reindexed = $indexer->reindexFromStoredChunks($materialId);
+        $this->assertGreaterThanOrEqual(4, $reindexed['sections_count']);
+        $this->assertSame(30, $reindexed['page_count']);
+    }
 }

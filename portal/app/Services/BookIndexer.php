@@ -91,6 +91,74 @@ class BookIndexer
     }
 
     /**
+     * Reconstruye las secciones e índice limpio desde los `book_chunks` ya almacenados (0 créditos LlamaParse, 0 tokens).
+     *
+     * @return array{sections_count: int, chunks_count: int, page_count: int}
+     */
+    public function reindexFromStoredChunks(int $materialId): array
+    {
+        $storedChunks = DB::table('book_chunks')
+            ->where('material_id', $materialId)
+            ->orderBy('page_number')
+            ->orderBy('position')
+            ->get(['page_number', 'content']);
+
+        if ($storedChunks->isEmpty()) {
+            $fallbackDoc = (string) DB::table('materials')->where('id', $materialId)->value('document');
+
+            return $this->indexPlainText($materialId, $fallbackDoc);
+        }
+
+        $pagesByNum = [];
+        $previousChunkText = '';
+        foreach ($storedChunks as $chunk) {
+            $pageNum = max(1, (int) $chunk->page_number);
+            $raw = trim((string) $chunk->content);
+            if ($raw === '') {
+                continue;
+            }
+            $deduped = $this->stripLeadingOverlap($previousChunkText, $raw);
+            $previousChunkText = $raw;
+            if ($deduped === '') {
+                continue;
+            }
+            $pagesByNum[$pageNum] = isset($pagesByNum[$pageNum])
+                ? $pagesByNum[$pageNum]."\n\n".$deduped
+                : $deduped;
+        }
+
+        if ($pagesByNum === []) {
+            return ['sections_count' => 0, 'chunks_count' => 0, 'page_count' => 0];
+        }
+
+        ksort($pagesByNum);
+        $pages = [];
+        foreach ($pagesByNum as $pageNum => $markdown) {
+            $pages[] = ['page' => (int) $pageNum, 'markdown' => $markdown];
+        }
+
+        return $this->indexPages($materialId, $pages);
+    }
+
+    private function stripLeadingOverlap(string $previous, string $current): string
+    {
+        if ($previous === '' || $current === '') {
+            return $current;
+        }
+
+        $tail = mb_substr($previous, -320);
+        $maxCheck = min(mb_strlen($tail), mb_strlen($current));
+        for ($len = $maxCheck; $len >= 24; $len--) {
+            $candidate = mb_substr($tail, -$len);
+            if (str_starts_with($current, $candidate)) {
+                return ltrim(mb_substr($current, $len));
+            }
+        }
+
+        return $current;
+    }
+
+    /**
      * Indexa texto plano (ej. archivo TXT) dividiéndolo en páginas virtuales de ~3 000 caracteres.
      *
      * @return array{sections_count: int, chunks_count: int, page_count: int}
@@ -196,6 +264,19 @@ class BookIndexer
             $chunks = $filteredChunks;
         }
 
+        if ($cleanIds === [] && $pageStart === null && $pageEnd === null) {
+            $firstUnitPage = $this->firstMajorUnitPageFromDb($materialId);
+            if ($firstUnitPage !== null) {
+                $afterFrontMatter = array_values(array_filter(
+                    $chunks,
+                    fn (object $chunk): bool => (int) $chunk->page_number >= $firstUnitPage
+                ));
+                if ($afterFrontMatter !== []) {
+                    $chunks = $afterFrontMatter;
+                }
+            }
+        }
+
         $chunkPages = array_values(array_unique(array_map(fn (object $c): int => (int) $c->page_number, $chunks)));
         $resolvedStart = $pageStart ?? min($chunkPages);
         $resolvedEnd = $pageEnd ?? max($chunkPages);
@@ -258,29 +339,102 @@ class BookIndexer
             ->orderBy('position')
             ->get();
 
+        if ($rows->isEmpty()) {
+            return [];
+        }
+
+        $subFreq = [];
+        $firstMajorUnitPage = null;
+        $childTokenSums = [];
+        $currentParentId = null;
+
+        foreach ($rows as $row) {
+            $clean = $this->cleanHeadingTitle((string) $row->title);
+            $norm = mb_strtolower($clean);
+            if ((int) $row->level > 1 && $norm !== '') {
+                $subFreq[$norm] = ($subFreq[$norm] ?? 0) + 1;
+                if ($currentParentId !== null) {
+                    $childTokenSums[$currentParentId] = ($childTokenSums[$currentParentId] ?? 0) + (int) $row->token_estimate;
+                }
+            } else {
+                $currentParentId = (int) $row->id;
+                if (
+                    $firstMajorUnitPage === null
+                    && (int) $row->page_start > 1
+                    && (int) $row->page_start <= 35
+                    && $this->isFirstMajorUnitTitle($clean)
+                ) {
+                    $firstMajorUnitPage = (int) $row->page_start;
+                }
+            }
+        }
+
         $options = [];
         foreach ($rows as $row) {
-            if ($this->isEditorialHeading((string) $row->title) && $rows->count() > 1) {
-                continue;
+            $clean = $this->cleanHeadingTitle((string) $row->title);
+            $norm = mb_strtolower($clean);
+            $isSub = (int) $row->level > 1;
+
+            if ($rows->count() > 1) {
+                if ($firstMajorUnitPage !== null && (int) $row->page_start < $firstMajorUnitPage) {
+                    continue;
+                }
+                if ($this->isNoiseHeading($clean)) {
+                    continue;
+                }
+                if ($isSub && (($subFreq[$norm] ?? 0) >= 3 || (int) $row->token_estimate < 30)) {
+                    continue;
+                }
             }
-            $prefix = $row->level > 1 ? '↳ ' : '';
+
+            $prefix = $isSub ? '↳ ' : '';
             $pages = $row->page_start === $row->page_end
                 ? "pág. {$row->page_start}"
                 : "págs. {$row->page_start}–{$row->page_end}";
-            $options[(int) $row->id] = "{$prefix}{$row->title} ({$pages} · ~{$row->token_estimate} tok)";
+            $tokens = (int) $row->token_estimate;
+            if (! $isSub && (int) $row->page_end > (int) $row->page_start && $tokens < 200 && isset($childTokenSums[(int) $row->id])) {
+                $tokens += $childTokenSums[(int) $row->id];
+            }
+            $label = $clean !== '' ? $clean : (string) $row->title;
+            $options[(int) $row->id] = "{$prefix}{$label} ({$pages} · ~{$tokens} tok)";
         }
 
         if ($options === []) {
             foreach ($rows as $row) {
+                $clean = $this->cleanHeadingTitle((string) $row->title) ?: (string) $row->title;
                 $prefix = $row->level > 1 ? '↳ ' : '';
                 $pages = $row->page_start === $row->page_end
                     ? "pág. {$row->page_start}"
                     : "págs. {$row->page_start}–{$row->page_end}";
-                $options[(int) $row->id] = "{$prefix}{$row->title} ({$pages} · ~{$row->token_estimate} tok)";
+                $options[(int) $row->id] = "{$prefix}{$clean} ({$pages} · ~{$row->token_estimate} tok)";
             }
         }
 
         return $options;
+    }
+
+    private function firstMajorUnitPageFromDb(int $materialId): ?int
+    {
+        $rows = DB::table('book_sections')
+            ->where('material_id', $materialId)
+            ->where('level', 1)
+            ->where('page_start', '>', 1)
+            ->where('page_start', '<=', 35)
+            ->orderBy('position')
+            ->get(['title', 'page_start']);
+
+        foreach ($rows as $row) {
+            if ($this->isFirstMajorUnitTitle($this->cleanHeadingTitle((string) $row->title))) {
+                return (int) $row->page_start;
+            }
+        }
+
+        return null;
+    }
+
+    private function isFirstMajorUnitTitle(string $title): bool
+    {
+        return (bool) preg_match('/^(?:unidad|cap[íi]tulo|m[óo]dulo|parte)\s+(?:1|I)\b/iu', trim($title));
     }
 
     /**
@@ -289,6 +443,40 @@ class BookIndexer
      */
     private function extractSections(array $pages): array
     {
+        // Paso 1: detectar subtítulos repetitivos (>= 3 veces) y el arranque de la Unidad/Capítulo 1
+        $subHeadingCounts = [];
+        $firstMajorUnitPage = null;
+
+        foreach ($pages as $entry) {
+            $pageNum = $entry['page'];
+            $lines = preg_split('/\R/u', $entry['markdown']) ?: [];
+            foreach ($lines as $rawLine) {
+                $trimmed = trim($rawLine);
+                if ($trimmed === '') {
+                    continue;
+                }
+                $heading = $this->detectHeading($trimmed);
+                if ($heading === null) {
+                    continue;
+                }
+                if ($heading['level'] > 1) {
+                    $norm = mb_strtolower($heading['title']);
+                    $subHeadingCounts[$norm] = ($subHeadingCounts[$norm] ?? 0) + 1;
+                } elseif (
+                    $firstMajorUnitPage === null
+                    && $pageNum > 1
+                    && $pageNum <= 35
+                    && $this->isFirstMajorUnitTitle($heading['title'])
+                ) {
+                    $firstMajorUnitPage = $pageNum;
+                }
+            }
+        }
+
+        $repeatedSubheadings = array_keys(array_filter($subHeadingCounts, fn (int $count): bool => $count >= 3));
+        $repeatedLookup = array_flip($repeatedSubheadings);
+
+        // Paso 2: construir secciones limpias ignorando preliminares previos a Unidad 1 y cajitas repetitivas
         $sections = [];
         $currentIdx = null;
         $maxPage = end($pages)['page'];
@@ -303,10 +491,11 @@ class BookIndexer
                 }
 
                 $heading = $this->detectHeading($trimmed);
-                if ($heading !== null) {
-                    if ($currentIdx !== null) {
-                        $sections[$currentIdx]['page_end'] = max($sections[$currentIdx]['page_start'], $pageNum);
-                    }
+                $acceptHeading = $heading !== null
+                    && ! ($firstMajorUnitPage !== null && $pageNum < $firstMajorUnitPage)
+                    && ! ($heading['level'] > 1 && isset($repeatedLookup[mb_strtolower($heading['title'])]));
+
+                if ($acceptHeading) {
                     $sections[] = [
                         'title' => $heading['title'],
                         'level' => $heading['level'],
@@ -339,22 +528,55 @@ class BookIndexer
             return [];
         }
 
+        // Paso 3: absorber micro-subtítulos de ruido (< 120 chars / ~30 tok) en su sección contenedora
+        $merged = [];
+        foreach ($sections as $sec) {
+            if ($sec['level'] > 1 && $sec['char_count'] < 120 && $merged !== []) {
+                $lastIdx = count($merged) - 1;
+                $merged[$lastIdx]['char_count'] += $sec['char_count'];
+                $merged[$lastIdx]['page_end'] = max($merged[$lastIdx]['page_end'], $sec['page_end']);
+
+                continue;
+            }
+            $merged[] = $sec;
+        }
+        $sections = $merged;
+
+        // Paso 4: propagar page_end y sumar char_count real de los subtemas al capítulo/unidad padre (level 1)
         $total = count($sections);
         for ($i = 0; $i < $total; $i++) {
             if ($sections[$i]['level'] === 1) {
-                $end = $maxPage;
+                $end = $sections[$i]['page_end'];
+                $totalChars = $sections[$i]['char_count'];
+                $foundNextLevelOne = false;
                 for ($j = $i + 1; $j < $total; $j++) {
                     if ($sections[$j]['level'] === 1) {
-                        $end = max($sections[$i]['page_start'], $sections[$j]['page_start']);
+                        $foundNextLevelOne = true;
+                        $beforeNext = max($sections[$i]['page_start'], $sections[$j]['page_start'] - 1);
+                        $end = max($end, $beforeNext);
                         break;
                     }
                     $end = max($end, $sections[$j]['page_end']);
+                    $totalChars += $sections[$j]['char_count'];
                 }
-                $sections[$i]['page_end'] = min($maxPage, max($sections[$i]['page_end'], $end));
+                if (! $foundNextLevelOne) {
+                    $end = max($end, $maxPage);
+                }
+                $sections[$i]['page_end'] = min($maxPage, max($sections[$i]['page_start'], $end));
+                $sections[$i]['char_count'] = $totalChars;
             }
         }
 
         return array_values(array_filter($sections, fn (array $s): bool => $s['char_count'] > 0 || $total <= 50));
+    }
+
+    public function cleanHeadingTitle(string $raw): string
+    {
+        $clean = str_replace(['**', '__', '`'], '', $raw);
+        $clean = preg_replace('/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0E}\x{FE0F}\x{200D}]+/u', '', $clean) ?? $clean;
+        $clean = preg_replace('/\s+/u', ' ', $clean) ?? $clean;
+
+        return trim($clean, " \t\n\r\0\x0B*#•·-–—");
     }
 
     /**
@@ -366,14 +588,14 @@ class BookIndexer
             return null;
         }
 
-        if (preg_match('/^(#{1,3})\s+(.{3,160})$/u', $line, $m)) {
+        if (preg_match('/^(#{1,3})\s+(.{1,180})$/u', $line, $m)) {
             $hashes = strlen($m[1]);
-            $cleanTitle = trim($m[2], " *#\t");
+            $cleanTitle = $this->cleanHeadingTitle($m[2]);
             if (
                 $cleanTitle === ''
                 || preg_match('/^[-:=]+$/', $cleanTitle)
                 || $this->looksLikeTocEntry($cleanTitle)
-                || $this->isEditorialHeading($cleanTitle)
+                || $this->isNoiseHeading($cleanTitle)
             ) {
                 return null;
             }
@@ -386,9 +608,9 @@ class BookIndexer
             ];
         }
 
-        if (preg_match('/^\*{0,2}((?:cap[íi]tulo|unidad|m[óo]dulo|parte)\s+(?:[IVXLCDM]+|\d+)[:.\-\s]*[^\n]{0,110})\*{0,2}$/iu', $line, $m)) {
-            $cleanTitle = trim($m[1], " *\t");
-            if ($this->looksLikeTocEntry($cleanTitle) || $this->isEditorialHeading($cleanTitle)) {
+        if (preg_match('/^\*{0,2}((?:cap[íi]tulo|unidad|m[óo]dulo|parte)\s+(?:[IVXLCDM]+|\d+)[:.\-\s]*[^\n]{0,140})\*{0,2}$/iu', $line, $m)) {
+            $cleanTitle = $this->cleanHeadingTitle($m[1]);
+            if ($cleanTitle === '' || $this->looksLikeTocEntry($cleanTitle) || $this->isNoiseHeading($cleanTitle)) {
                 return null;
             }
 
@@ -406,15 +628,47 @@ class BookIndexer
         return (bool) preg_match('/(?:\.{3,}\s*\d+\s*$|\s{2,}\d{1,4}\s*$)/u', $title);
     }
 
+    public function isNoiseHeading(string $title): bool
+    {
+        $clean = $this->cleanHeadingTitle($title);
+        if (mb_strlen($clean) < 3) {
+            return true;
+        }
+
+        // Números sueltos o números romanos aislados (ej. "6", "12", "II")
+        if (preg_match('/^(?:\d+|[IVXLCDM]+)$/iu', $clean)) {
+            return true;
+        }
+
+        // Códigos curriculares de destrezas (ej. LL.3.1.1., M.4.1.2., CN.3.2.1., CS.3.1.1., ECA.3.1.1.)
+        if (preg_match('/^[A-ZÁÉÍÓÚ]{1,4}\.\d+(?:\.\d+){1,4}\.?$/u', $clean)) {
+            return true;
+        }
+
+        if ($this->isEditorialHeading($clean)) {
+            return true;
+        }
+
+        // Cajitas e insignias didácticas repetitivas en textos escolares
+        return (bool) preg_match(
+            '/^(?:mi\s+experiencia|me\s+gusta\s+pensar|aprendo|aplico|practico|exploro|reflexiono|comprendo|conozco|recuerdo|¿?sab[íi]as\s+qu[ée]\??|glosario|tic|trabajo\s+(?:colaborativo|en\s+equipo)|interdisciplinariedad|competencia\s+(?:socioemocional|matem[áa]tica|comunicacional|digital|ciudadana)|evaluaci[óo]n\s+(?:formativa|sumativa|diagn[óo]stica)|autoevaluaci[óo]n|coevaluaci[óo]n|heteroevaluaci[óo]n|para\s+recordar|dato\s+curioso|curiosidades|vocabulario|actividades?|ejercicios?|taller)$/iu',
+            mb_strtolower($clean)
+        );
+    }
+
     public function isEditorialHeading(string $title): bool
     {
-        $normalized = mb_strtolower(trim($title));
+        $normalized = mb_strtolower($this->cleanHeadingTitle($title));
         if ($normalized === '') {
             return false;
         }
 
+        if (preg_match('/(?:maya\s+ediciones|portafolio\s+mentor|libro\s+resuelto|secciones\s+flotantes|conoce\s+tu\s+libro|p[áa]gina\s+de\s+entrada\s+de\s+bloque|derechos\s+reservados|\bisbn\b)/iu', $normalized)) {
+            return true;
+        }
+
         return (bool) preg_match(
-            '/^(?:introducci[óo]n\s*\/\s*preliminares|preliminares|portada|contraportada|cr[ée]ditos?|derechos\s+reservados|copyright|isbn\b|ficha\s+t[ée]cnica|equipo\s+editorial|presentaci[óo]n(?:\s+editorial)?|pr[óo]logo|prefacio|[íi]ndice(?:\s+general|\s+de\s+contenidos?)?|tabla\s+de\s+contenidos?|contenidos?|sumario|conoce\s+tu\s+libro|c[óo]mo\s+(?:es|usar)\s+(?:este|tu)\s+libro|estructura\s+del\s+(?:libro|texto)|organizaci[óo]n\s+del\s+(?:libro|texto)|portafolio\s+mentor|p[áa]gina\s+de\s+entrada\s+de\s+bloque|apertura\s+de\s+unidad|bibliograf[íi]a|referencias\s+bibliogr[áa]ficas)$/iu',
+            '/^(?:introducci[óo]n\s*\/\s*preliminares|preliminares|portada|contraportada|cr[ée]ditos?|copyright|ficha\s+t[ée]cnica|equipo\s+editorial|presentaci[óo]n(?:\s+editorial)?|pr[óo]logo|prefacio|[íi]ndice(?:\s+general|\s+de\s+contenidos?)?|tabla\s+de\s+contenidos?|contenidos?|sumario|c[óo]mo\s+(?:es|usar)\s+(?:este|tu)\s+libro|estructura\s+del\s+(?:libro|texto)|organizaci[óo]n\s+del\s+(?:libro|texto)|apertura\s+de\s+unidad|evaluaci[óo]n\s+diagn[óo]stica|bibliograf[íi]a|referencias\s+bibliogr[áa]ficas)$/iu',
             $normalized
         );
     }
