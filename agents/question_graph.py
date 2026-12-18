@@ -117,7 +117,7 @@ def _build_llm(model_name: str | None = None) -> ChatGoogleGenerativeAI:
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
         raise RuntimeError("Configura GEMINI_API_KEY en el servicio agents para ejecutar LangGraph.")
-    resolved_model = model_name or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    resolved_model = model_name or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
     return ChatGoogleGenerativeAI(
         model=resolved_model,
         google_api_key=api_key,
@@ -163,7 +163,7 @@ async def index_slice(state: QuestionGraphState) -> dict[str, Any]:
         "images": images,
         "question_types": selected,
         "questions_per_type": per_type,
-        "model_name": state.get("model_name") or os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "model_name": state.get("model_name") or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash",
         "langsmith_run_id": run_id,
         "traces": [
             {

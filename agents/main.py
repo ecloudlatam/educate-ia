@@ -240,7 +240,7 @@ async def graph_topology() -> dict[str, Any]:
         "graph_id": "educa_question_graph",
         "nodes": list(drawable.nodes.keys()),
         "mermaid": drawable.draw_mermaid(),
-        "langsmith_project": os.getenv("LANGSMITH_PROJECT", "educate-ia"),
+        "langsmith_project": os.getenv("LANGSMITH_PROJECT") or "educate-ia",
         "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
         and bool(os.getenv("LANGSMITH_API_KEY")),
     }
@@ -265,7 +265,7 @@ async def run_question_graph(payload: QuestionGraphRequest) -> dict[str, Any]:
         "question_types": payload.question_types,
         "questions_per_type": payload.questions_per_type,
         "create_scenario": payload.create_scenario,
-        "model_name": payload.model_name or os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "model_name": payload.model_name or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash",
         "langsmith_run_id": run_id_str,
         "items": [],
         "traces": [],
@@ -288,7 +288,7 @@ async def run_question_graph(payload: QuestionGraphRequest) -> dict[str, Any]:
     final_state = await question_graph.graph.ainvoke(initial_state, config=run_config)
     return {
         "langsmith_run_id": run_id_str,
-        "langsmith_project": os.getenv("LANGSMITH_PROJECT", "educate-ia"),
+        "langsmith_project": os.getenv("LANGSMITH_PROJECT") or "educate-ia",
         "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
         and bool(os.getenv("LANGSMITH_API_KEY")),
         "items": final_state.get("items") or [],
