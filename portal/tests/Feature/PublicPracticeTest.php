@@ -293,6 +293,18 @@ class PublicPracticeTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $report->getContent());
         $this->assertStringContainsString($month, (string) $report->headers->get('Content-Disposition'));
         $this->assertStringContainsString('0100000000', (string) $report->headers->get('Content-Disposition'));
+
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::actingAs($teacher)
+            ->test(Workspace::class)
+            ->assertSee('Intentos y reportes PDF')
+            ->assertSee('0100000000')
+            ->filterTable('cedula', '0100000000')
+            ->filterTable('month', $month)
+            ->filterTable('exam_id', (string) $exam)
+            ->filterTable('status', 'finished')
+            ->assertSee('Demo')
+            ->assertSee('Descargar reporte PDF');
         Http::assertSentCount(3);
     }
 
