@@ -1,0 +1,874 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+
+class QuestionGraph
+{
+    public const QUESTION_TYPES = [
+        'multiple_choice' => 'Selectivas / Opción múltiple (A, B, C, D)',
+        'open_ended' => 'Abiertas con respuesta esperada',
+        'true_false' => 'Verdadero o falso (con justificación)',
+        'fill_blank' => 'Completar espacios en blanco',
+        'matching' => 'Unir con línea / Relacionar columnas',
+        'sequence' => 'Secuencia lógica / Ordenamiento secuencial',
+        'image_choice' => 'Opción con imágenes del libro (marcar con X)',
+    ];
+
+    public function __construct(
+        private BookIndexer $indexer,
+        private GeminiClient $gemini,
+        private ApiUsageLogger $logger,
+    ) {}
+
+    /**
+     * Ejecuta el grafo de preguntas en LangGraph (servicio Python `agents` con trazas en LangSmith)
+     * sobre el recorte exacto de capítulos/páginas obtenido por PageIndex SQL (0 tokens).
+     *
+     * @param  array{
+     *     source_material_id: int,
+     *     title: string,
+     *     group_id?: int|null,
+     *     institution_id: int,
+     *     user_id: int,
+     *     section_ids?: list<int>,
+     *     page_start?: int|null,
+     *     page_end?: int|null,
+     *     question_types: list<string>,
+     *     questions_per_type?: int,
+     *     create_scenario?: bool
+     * }  $config
+     * @return array{
+     *     material_id: int,
+     *     scenario_material_id: int|null,
+     *     questions_count: int,
+     *     total_tokens: int,
+     *     langsmith_run_id: string|null,
+     *     traces: list<array<string, mixed>>
+     * }
+     */
+    public function run(array $config): array
+    {
+        $sourceId = (int) $config['source_material_id'];
+        $source = DB::table('materials')
+            ->where('institution_id', $config['institution_id'])
+            ->where('id', $sourceId)
+            ->first();
+
+        if (! $source) {
+            throw new \RuntimeException('No se encontró el documento fuente en la biblioteca.');
+        }
+
+        if (! DB::table('book_chunks')->where('material_id', $sourceId)->exists()) {
+            $seedText = trim((string) ($source->document ?: $source->body));
+            if ($seedText !== '') {
+                $this->indexer->indexPlainText($sourceId, $seedText);
+            }
+        }
+
+        $slice = $this->indexer->slice(
+            $sourceId,
+            array_map('intval', $config['section_ids'] ?? []),
+            isset($config['page_start']) && $config['page_start'] !== '' ? (int) $config['page_start'] : null,
+            isset($config['page_end']) && $config['page_end'] !== '' ? (int) $config['page_end'] : null,
+        );
+
+        if (trim($slice['text']) === '') {
+            throw new \RuntimeException('El rango de capítulos o páginas elegido no contiene texto indexado.');
+        }
+
+        $selectedTypes = array_values(array_intersect(
+            array_keys(self::QUESTION_TYPES),
+            $config['question_types']
+        ));
+        if ($selectedTypes === []) {
+            throw new \RuntimeException('Selecciona al menos un nodo de tipo de pregunta.');
+        }
+
+        $perType = max(1, min(10, (int) ($config['questions_per_type'] ?? 3)));
+        if (count($selectedTypes) * $perType > 30) {
+            $perType = max(1, (int) floor(30 / count($selectedTypes)));
+        }
+
+        $groupId = $config['group_id'] ?? $source->group_id;
+        $sectionTitles = array_map(fn (object $s): string => (string) $s->title, $slice['sections']);
+        $contextExcerpt = $this->boundedContext($slice['chunks'], $slice['text'], 52000);
+
+        if (filled(config('exam.internal_token'))) {
+            return $this->runViaLangGraphService(
+                source: $source,
+                slice: $slice,
+                sectionTitles: $sectionTitles,
+                contextExcerpt: $contextExcerpt,
+                selectedTypes: $selectedTypes,
+                perType: $perType,
+                groupId: $groupId !== null ? (int) $groupId : null,
+                config: $config,
+            );
+        }
+
+        return $this->runLocalFallback(
+            source: $source,
+            slice: $slice,
+            sectionTitles: $sectionTitles,
+            contextExcerpt: $contextExcerpt,
+            selectedTypes: $selectedTypes,
+            perType: $perType,
+            groupId: $groupId !== null ? (int) $groupId : null,
+            config: $config,
+        );
+    }
+
+    /**
+     * Invoca el StateGraph real de LangGraph en el servicio Python `agents` (`POST /graph/questions`),
+     * trazado automáticamente en LangSmith y registrado nodo por nodo en `api_consumptions`.
+     *
+     * @param  array<string, mixed>  $slice
+     * @param  list<string>  $sectionTitles
+     * @param  list<string>  $selectedTypes
+     * @param  array<string, mixed>  $config
+     * @return array{
+     *     material_id: int,
+     *     scenario_material_id: int|null,
+     *     questions_count: int,
+     *     total_tokens: int,
+     *     langsmith_run_id: string|null,
+     *     traces: list<array<string, mixed>>
+     * }
+     */
+    private function runViaLangGraphService(
+        object $source,
+        array $slice,
+        array $sectionTitles,
+        string $contextExcerpt,
+        array $selectedTypes,
+        int $perType,
+        ?int $groupId,
+        array $config,
+    ): array {
+        $sourceId = (int) $source->id;
+        $encodedImages = [];
+        if (in_array('image_choice', $selectedTypes, true)) {
+            foreach (array_slice($slice['images'], 0, 4) as $img) {
+                if (! Storage::disk('local')->exists($img->storage_path)) {
+                    continue;
+                }
+                $bytes = Storage::disk('local')->get($img->storage_path);
+                if (! $bytes || strlen($bytes) > 4_000_000) {
+                    continue;
+                }
+                $encodedImages[] = [
+                    'id' => (int) $img->id,
+                    'page_number' => (int) $img->page_number,
+                    'filename' => (string) $img->filename,
+                    'mime_type' => (string) ($img->mime_type ?: 'image/png'),
+                    'data_base64' => base64_encode($bytes),
+                ];
+            }
+        }
+
+        $response = Http::baseUrl((string) config('exam.agents_url'))
+            ->withToken((string) config('exam.internal_token'))
+            ->acceptJson()
+            ->timeout(180)
+            ->post('/graph/questions', [
+                'source_material_id' => $sourceId,
+                'source_title' => (string) $source->title,
+                'institution_id' => (int) $config['institution_id'],
+                'group_id' => $groupId,
+                'user_id' => (int) $config['user_id'],
+                'page_start' => (int) $slice['page_start'],
+                'page_end' => (int) $slice['page_end'],
+                'section_titles' => $sectionTitles,
+                'context_excerpt' => $contextExcerpt,
+                'images' => $encodedImages,
+                'question_types' => $selectedTypes,
+                'questions_per_type' => $perType,
+                'create_scenario' => (bool) ($config['create_scenario'] ?? false),
+                'model_name' => (string) config('exam.gemini_model', 'gemini-2.5-flash'),
+            ]);
+
+        if (! $response->successful()) {
+            $detail = (string) ($response->json('detail') ?: 'El servicio LangGraph en agents rechazó la ejecución.');
+            throw new \RuntimeException($detail);
+        }
+
+        $payload = $response->json() ?? [];
+        $runId = isset($payload['langsmith_run_id']) ? (string) $payload['langsmith_run_id'] : null;
+        $logs = is_array($payload['consumption_logs'] ?? null) ? $payload['consumption_logs'] : [];
+
+        foreach ($logs as $logEntry) {
+            if (! is_array($logEntry)) {
+                continue;
+            }
+            $this->logger->record([
+                'institution_id' => (int) $config['institution_id'],
+                'group_id' => $groupId,
+                'user_id' => (int) $config['user_id'],
+                'material_id' => $sourceId,
+                'provider' => (string) ($logEntry['provider'] ?? 'gemini'),
+                'model' => (string) ($logEntry['model'] ?? config('exam.gemini_model', 'gemini-2.5-flash')),
+                'extracted_type' => (string) ($logEntry['extracted_type'] ?? 'LangGraph · Nodo'),
+                'request_payload' => $logEntry['request_payload'] ?? null,
+                'response_payload' => $logEntry['response_payload'] ?? null,
+                'prompt_tokens' => (int) ($logEntry['prompt_tokens'] ?? 0),
+                'completion_tokens' => (int) ($logEntry['completion_tokens'] ?? 0),
+                'total_tokens' => (int) ($logEntry['total_tokens'] ?? 0),
+                'duration_ms' => (int) ($logEntry['duration_ms'] ?? 0),
+                'status' => (string) ($logEntry['status'] ?? 'succeeded'),
+            ]);
+        }
+
+        $items = is_array($payload['items'] ?? null) ? array_slice($payload['items'], 0, 30) : [];
+        if ($items === []) {
+            throw new \RuntimeException('Ningún nodo de LangGraph generó preguntas válidas. Revisa Consumo API o LangSmith.');
+        }
+
+        $compiledLines = [];
+        $expectedLines = [];
+        foreach ($items as $item) {
+            $compiledLines[] = $this->singleLine((string) ($item['compiled_question'] ?? ''), 490);
+            $expectedLines[] = $this->singleLine((string) ($item['compiled_answer'] ?? '-'), 900);
+        }
+
+        $body = implode("\n", $compiledLines);
+        $expected = implode("\n", $expectedLines);
+        $traces = is_array($payload['traces'] ?? null) ? $payload['traces'] : [];
+        $totalTokens = (int) ($payload['total_tokens'] ?? 0);
+
+        $newMaterialId = $this->persistGeneratedQuestionnaire(
+            institutionId: (int) $config['institution_id'],
+            groupId: $groupId,
+            userId: (int) $config['user_id'],
+            sourceId: $sourceId,
+            materialTitle: trim((string) $config['title']),
+            body: $body,
+            expected: $expected,
+            slice: $slice,
+            sectionTitles: $sectionTitles,
+            selectedTypes: $selectedTypes,
+            items: $items,
+            traces: $traces,
+            totalTokens: $totalTokens,
+            langsmithRunId: $runId,
+            langsmithProject: (string) ($payload['langsmith_project'] ?? 'educate-ia'),
+        );
+
+        $scenarioMaterialId = null;
+        $scenarioData = is_array($payload['scenario'] ?? null) ? $payload['scenario'] : null;
+        if (! empty($config['create_scenario']) && $scenarioData && ! empty($scenarioData['body'])) {
+            $scenarioMaterialId = $this->persistGeneratedScenario(
+                institutionId: (int) $config['institution_id'],
+                groupId: $groupId,
+                userId: (int) $config['user_id'],
+                baseTitle: trim((string) $config['title']),
+                scenarioBody: (string) $scenarioData['body'],
+                scenarioGoal: (string) ($scenarioData['goal'] ?? ''),
+            );
+        }
+
+        return [
+            'material_id' => $newMaterialId,
+            'scenario_material_id' => $scenarioMaterialId,
+            'questions_count' => count($compiledLines),
+            'total_tokens' => $totalTokens,
+            'langsmith_run_id' => $runId,
+            'traces' => $traces,
+        ];
+    }
+
+    /**
+     * Respaldo local en PHP si `INTERNAL_API_TOKEN` no está definido en desarrollo aislado.
+     *
+     * @param  array<string, mixed>  $slice
+     * @param  list<string>  $sectionTitles
+     * @param  list<string>  $selectedTypes
+     * @param  array<string, mixed>  $config
+     * @return array{
+     *     material_id: int,
+     *     scenario_material_id: int|null,
+     *     questions_count: int,
+     *     total_tokens: int,
+     *     langsmith_run_id: string|null,
+     *     traces: list<array<string, mixed>>
+     * }
+     */
+    private function runLocalFallback(
+        object $source,
+        array $slice,
+        array $sectionTitles,
+        string $contextExcerpt,
+        array $selectedTypes,
+        int $perType,
+        ?int $groupId,
+        array $config,
+    ): array {
+        $sourceId = (int) $source->id;
+        $state = [
+            'source_material_id' => $sourceId,
+            'source_title' => (string) $source->title,
+            'institution_id' => (int) $config['institution_id'],
+            'group_id' => $groupId,
+            'user_id' => (int) $config['user_id'],
+            'page_start' => $slice['page_start'],
+            'page_end' => $slice['page_end'],
+            'sections' => $slice['sections'],
+            'context_excerpt' => $contextExcerpt,
+            'images' => $slice['images'],
+            'items' => [],
+            'covered_topics' => [],
+            'total_tokens' => 0,
+            'traces' => [[
+                'node' => 'index_slice',
+                'label' => 'Nodo PageIndex (Recorte SQL)',
+                'status' => 'succeeded',
+                'pages' => "{$slice['page_start']}–{$slice['page_end']}",
+                'chunks' => count($slice['chunks']),
+                'images_found' => count($slice['images']),
+                'tokens' => 0,
+            ]],
+        ];
+
+        foreach ($selectedTypes as $type) {
+            if (count($state['items']) >= 30) {
+                break;
+            }
+            $countForNode = min($perType, 30 - count($state['items']));
+            if ($type === 'image_choice') {
+                $this->executeImageChoiceNode($state, $countForNode);
+            } else {
+                $this->executeTextQuestionNode($state, $type, $countForNode);
+            }
+        }
+
+        if ($state['items'] === []) {
+            throw new \RuntimeException('Ningún nodo del grafo pudo generar preguntas válidas. Revisa Consumo API.');
+        }
+
+        $items = array_slice($state['items'], 0, 30);
+        $compiledLines = [];
+        $expectedLines = [];
+        foreach ($items as $item) {
+            $compiledLines[] = $this->singleLine($item['compiled_question'], 490);
+            $expectedLines[] = $this->singleLine($item['compiled_answer'], 900);
+        }
+
+        $materialTitle = trim((string) $config['title']);
+        $newMaterialId = $this->persistGeneratedQuestionnaire(
+            institutionId: $state['institution_id'],
+            groupId: $groupId,
+            userId: $state['user_id'],
+            sourceId: $sourceId,
+            materialTitle: $materialTitle,
+            body: implode("\n", $compiledLines),
+            expected: implode("\n", $expectedLines),
+            slice: $slice,
+            sectionTitles: $sectionTitles,
+            selectedTypes: $selectedTypes,
+            items: $items,
+            traces: $state['traces'],
+            totalTokens: $state['total_tokens'],
+            langsmithRunId: null,
+            langsmithProject: null,
+        );
+
+        $scenarioMaterialId = null;
+        if (! empty($config['create_scenario'])) {
+            $scenarioMaterialId = $this->executeScenarioNode($state, $materialTitle, $sectionTitles);
+        }
+
+        return [
+            'material_id' => $newMaterialId,
+            'scenario_material_id' => $scenarioMaterialId,
+            'questions_count' => count($compiledLines),
+            'total_tokens' => $state['total_tokens'],
+            'langsmith_run_id' => null,
+            'traces' => $state['traces'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $slice
+     * @param  list<string>  $sectionTitles
+     * @param  list<string>  $selectedTypes
+     * @param  list<array<string, mixed>>  $items
+     * @param  list<array<string, mixed>>  $traces
+     */
+    private function persistGeneratedQuestionnaire(
+        int $institutionId,
+        ?int $groupId,
+        int $userId,
+        int $sourceId,
+        string $materialTitle,
+        string $body,
+        string $expected,
+        array $slice,
+        array $sectionTitles,
+        array $selectedTypes,
+        array $items,
+        array $traces,
+        int $totalTokens,
+        ?string $langsmithRunId,
+        ?string $langsmithProject,
+    ): int {
+        $referenceDoc = mb_strlen($slice['text']) > 60000
+            ? mb_substr($slice['text'], 0, 60000)
+            : $slice['text'];
+
+        return (int) DB::table('materials')->insertGetId([
+            'institution_id' => $institutionId,
+            'group_id' => $groupId,
+            'user_id' => $userId,
+            'kind' => 'questions',
+            'title' => $materialTitle,
+            'body' => $body,
+            'expected' => $expected,
+            'document' => $referenceDoc,
+            'page_count' => max(1, (int) $slice['page_end'] - (int) $slice['page_start'] + 1),
+            'images_count' => count($slice['images']),
+            'details' => json_encode([
+                'title' => $materialTitle,
+                'body' => $body,
+                'source_material_id' => $sourceId,
+                'page_range' => [$slice['page_start'], $slice['page_end']],
+                'sections' => $sectionTitles,
+                'langsmith_run_id' => $langsmithRunId,
+                'langsmith_project' => $langsmithProject,
+                'graph_items' => $items,
+                'graph_traces' => $traces,
+            ], JSON_THROW_ON_ERROR),
+            'parse_options' => json_encode([
+                'generated_by_graph' => true,
+                'engine' => $langsmithRunId !== null ? 'langgraph' : 'local_fallback',
+                'langsmith_run_id' => $langsmithRunId,
+                'langsmith_project' => $langsmithProject,
+                'source_material_id' => $sourceId,
+                'page_start' => $slice['page_start'],
+                'page_end' => $slice['page_end'],
+                'question_types' => $selectedTypes,
+                'total_tokens' => $totalTokens,
+            ], JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function persistGeneratedScenario(
+        int $institutionId,
+        ?int $groupId,
+        int $userId,
+        string $baseTitle,
+        string $scenarioBody,
+        string $scenarioGoal,
+    ): int {
+        $scenarioTitle = Str::limit('Escenario · '.$baseTitle, 145, '');
+        $data = [
+            'title' => $scenarioTitle,
+            'body' => mb_substr(trim($scenarioBody), 0, 2800),
+            'goal' => mb_substr(trim($scenarioGoal), 0, 480),
+        ];
+        $compiledBody = TeachingExamples::content($data);
+
+        return (int) DB::table('materials')->insertGetId([
+            'institution_id' => $institutionId,
+            'group_id' => $groupId,
+            'user_id' => $userId,
+            'kind' => 'scenario',
+            'title' => $scenarioTitle,
+            'body' => $compiledBody,
+            'details' => json_encode($data, JSON_THROW_ON_ERROR),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private function executeTextQuestionNode(array &$state, string $type, int $count): void
+    {
+        $typeLabel = self::QUESTION_TYPES[$type] ?? $type;
+        $avoidList = $state['covered_topics'] !== []
+            ? "\nEvita repetir conceptos ya cubiertos:\n- ".implode("\n- ", array_slice($state['covered_topics'], -20))
+            : '';
+
+        $typeInstructions = match ($type) {
+            'multiple_choice' => 'Genera preguntas de OPCIÓN MÚLTIPLE con 4 alternativas claras (A, B, C, D) y una sola respuesta correcta respaldada por el texto.',
+            'open_ended' => 'Genera preguntas ABIERTAS analíticas o conceptuales que puedan responderse en 60 segundos y su respuesta esperada.',
+            'true_false' => 'Genera afirmaciones de VERDADERO O FALSO donde el participante deba indicar si es Verdadero o Falso y justificar brevemente.',
+            'fill_blank' => 'Genera enunciados de COMPLETAR usando "_____" en el término clave faltante e indica la palabra o frase exacta en la respuesta.',
+            'matching' => 'Genera ejercicios de UNIR CON LÍNEA / RELACIONAR COLUMNAS con 3 pares numerados (1, 2, 3) y letras desordenadas (a, b, c).',
+            'sequence' => 'Genera ejercicios de SECUENCIA LÓGICA / ORDENAMIENTO presentando 3 o 4 pasos desordenados con letras [A], [B], [C]... para que el estudiante indique el orden correcto.',
+            default => 'Genera preguntas académicas precisas basadas únicamente en el texto.',
+        };
+
+        $prompt = <<<PROMPT
+Actúas como el nodo especializado "{$typeLabel}" dentro de un grafo RAG académico.
+Documento fuente: {$state['source_title']} (páginas {$state['page_start']} a {$state['page_end']}).
+
+Instrucción del nodo:
+{$typeInstructions}
+Cantidad exacta solicitada: {$count}.
+Reglas estrictas:
+1. Usa ÚNICAMENTE información presente en el fragmento recuperado debajo.
+2. Cada campo `compiled_question` debe caber en UNA SOLA LÍNEA de máximo 440 caracteres.
+3. Cada campo `compiled_answer` debe caber en UNA SOLA LÍNEA con la respuesta correcta y página.
+{$avoidList}
+
+FRAGMENTOS RECUPERADOS POR PAGEINDEX:
+{$state['context_excerpt']}
+PROMPT;
+
+        $schema = [
+            'type' => 'OBJECT',
+            'required' => ['items'],
+            'properties' => [
+                'items' => [
+                    'type' => 'ARRAY',
+                    'items' => [
+                        'type' => 'OBJECT',
+                        'required' => ['topic', 'page_ref', 'compiled_question', 'compiled_answer'],
+                        'properties' => [
+                            'topic' => ['type' => 'STRING'],
+                            'page_ref' => ['type' => 'INTEGER'],
+                            'compiled_question' => ['type' => 'STRING'],
+                            'compiled_answer' => ['type' => 'STRING'],
+                            'options' => [
+                                'type' => 'ARRAY',
+                                'items' => ['type' => 'STRING'],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        try {
+            $res = $this->gemini->generateJson([
+                'system' => 'Eres un diseñador curricular universitario riguroso. Responde exclusivamente en JSON válido en español.',
+                'prompt' => $prompt,
+                'schema' => $schema,
+                'extracted_type' => 'Nodo grafo: '.$typeLabel,
+                'institution_id' => $state['institution_id'],
+                'group_id' => $state['group_id'],
+                'user_id' => $state['user_id'],
+                'material_id' => $state['source_material_id'],
+            ]);
+        } catch (\Throwable $error) {
+            $state['traces'][] = [
+                'node' => $type,
+                'label' => $typeLabel,
+                'status' => 'failed',
+                'count' => 0,
+                'tokens' => 0,
+                'error' => $error->getMessage(),
+            ];
+
+            return;
+        }
+
+        $state['total_tokens'] += $res['total_tokens'];
+        $rawItems = is_array($res['data']['items'] ?? null) ? $res['data']['items'] : [];
+        $added = 0;
+
+        foreach (array_slice($rawItems, 0, $count) as $entry) {
+            $q = $this->singleLine((string) ($entry['compiled_question'] ?? ''), 480);
+            $a = $this->singleLine((string) ($entry['compiled_answer'] ?? '-'), 850);
+            if ($q === '') {
+                continue;
+            }
+            $state['items'][] = [
+                'type' => $type,
+                'type_label' => $typeLabel,
+                'topic' => (string) ($entry['topic'] ?? ''),
+                'page_ref' => (int) ($entry['page_ref'] ?? $state['page_start']),
+                'compiled_question' => $q,
+                'compiled_answer' => $a !== '' ? $a : '-',
+                'options' => is_array($entry['options'] ?? null) ? $entry['options'] : [],
+                'image_options' => [],
+            ];
+            if (! empty($entry['topic'])) {
+                $state['covered_topics'][] = (string) $entry['topic'];
+            }
+            $added++;
+        }
+
+        $state['traces'][] = [
+            'node' => $type,
+            'label' => $typeLabel,
+            'status' => 'succeeded',
+            'count' => $added,
+            'tokens' => $res['total_tokens'],
+            'log_id' => $res['log_id'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private function executeImageChoiceNode(array &$state, int $count): void
+    {
+        $typeLabel = self::QUESTION_TYPES['image_choice'];
+        /** @var list<object> $availableImages */
+        $availableImages = $state['images'];
+
+        $loadedImages = [];
+        foreach (array_slice($availableImages, 0, 4) as $idx => $img) {
+            if (! Storage::disk('local')->exists($img->storage_path)) {
+                continue;
+            }
+            $bytes = Storage::disk('local')->get($img->storage_path);
+            if (! $bytes || strlen($bytes) > 4_000_000) {
+                continue;
+            }
+            $slot = 'IMG_'.($idx + 1);
+            $loadedImages[$slot] = [
+                'id' => (int) $img->id,
+                'page_number' => (int) $img->page_number,
+                'filename' => (string) $img->filename,
+                'mime_type' => (string) ($img->mime_type ?: 'image/png'),
+                'data_base64' => base64_encode($bytes),
+            ];
+        }
+
+        if ($loadedImages === []) {
+            $state['traces'][] = [
+                'node' => 'image_choice',
+                'label' => $typeLabel,
+                'status' => 'skipped_no_images',
+                'count' => 0,
+                'tokens' => 0,
+                'note' => 'No hay figuras extraídas por LlamaParse en las páginas seleccionadas.',
+            ];
+
+            return;
+        }
+
+        $geminiImages = [];
+        $catalogLines = [];
+        foreach ($loadedImages as $slot => $meta) {
+            $label = "{$slot} (extraída de la página {$meta['page_number']}, archivo {$meta['filename']})";
+            $catalogLines[] = "- {$label}";
+            $geminiImages[] = [
+                'label' => $label,
+                'mime_type' => $meta['mime_type'],
+                'data_base64' => $meta['data_base64'],
+            ];
+        }
+
+        $effectiveCount = min($count, count($loadedImages));
+        $catalog = implode("\n", $catalogLines);
+        $excerpt = mb_substr((string) $state['context_excerpt'], 0, 18000);
+
+        $prompt = <<<PROMPT
+Actúas como el nodo visual "{$typeLabel}" del grafo RAG.
+Tienes estas imágenes reales extraídas directamente del PDF original del libro:
+{$catalog}
+
+Redacta {$effectiveCount} pregunta(s) del tipo "Seleccione la imagen correcta con una X" basadas en los diagramas reales del libro.
+
+CONTEXTO DEL CAPÍTULO:
+{$excerpt}
+PROMPT;
+
+        $schema = [
+            'type' => 'OBJECT',
+            'required' => ['items'],
+            'properties' => [
+                'items' => [
+                    'type' => 'ARRAY',
+                    'items' => [
+                        'type' => 'OBJECT',
+                        'required' => ['prompt_stem', 'correct_slot', 'explanation'],
+                        'properties' => [
+                            'prompt_stem' => ['type' => 'STRING'],
+                            'correct_slot' => ['type' => 'STRING'],
+                            'explanation' => ['type' => 'STRING'],
+                            'slot_descriptions' => [
+                                'type' => 'ARRAY',
+                                'items' => ['type' => 'STRING'],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        try {
+            $res = $this->gemini->generateJson([
+                'system' => 'Analizas diagramas académicos reales extraídos de libros. Responde solo en JSON válido en español.',
+                'prompt' => $prompt,
+                'images' => $geminiImages,
+                'schema' => $schema,
+                'extracted_type' => 'Nodo grafo: '.$typeLabel,
+                'institution_id' => $state['institution_id'],
+                'group_id' => $state['group_id'],
+                'user_id' => $state['user_id'],
+                'material_id' => $state['source_material_id'],
+            ]);
+        } catch (\Throwable $error) {
+            $state['traces'][] = [
+                'node' => 'image_choice',
+                'label' => $typeLabel,
+                'status' => 'failed',
+                'count' => 0,
+                'tokens' => 0,
+                'error' => $error->getMessage(),
+            ];
+
+            return;
+        }
+
+        $state['total_tokens'] += $res['total_tokens'];
+        $rawItems = is_array($res['data']['items'] ?? null) ? $res['data']['items'] : [];
+        $added = 0;
+
+        foreach (array_slice($rawItems, 0, $effectiveCount) as $entry) {
+            $stem = $this->singleLine((string) ($entry['prompt_stem'] ?? ''), 320);
+            if ($stem === '') {
+                continue;
+            }
+            $correctSlot = (string) ($entry['correct_slot'] ?? array_key_first($loadedImages));
+            if (! isset($loadedImages[$correctSlot])) {
+                $correctSlot = (string) array_key_first($loadedImages);
+            }
+
+            $imageOptions = [];
+            $inlineChoices = [];
+            foreach ($loadedImages as $slot => $meta) {
+                $isCorrect = $slot === $correctSlot;
+                $imageOptions[] = [
+                    'slot' => $slot,
+                    'image_id' => $meta['id'],
+                    'page_number' => $meta['page_number'],
+                    'filename' => $meta['filename'],
+                    'marked_x' => $isCorrect,
+                ];
+                $inlineChoices[] = "[ ] {$slot} (pág. {$meta['page_number']})";
+            }
+
+            $correctMeta = $loadedImages[$correctSlot];
+            $explanation = $this->singleLine((string) ($entry['explanation'] ?? ''), 500);
+
+            $state['items'][] = [
+                'type' => 'image_choice',
+                'type_label' => $typeLabel,
+                'topic' => 'Selección visual pág. '.$correctMeta['page_number'],
+                'page_ref' => $correctMeta['page_number'],
+                'compiled_question' => $this->singleLine($stem.' '.implode(' | ', $inlineChoices), 480),
+                'compiled_answer' => $this->singleLine("[X] {$correctSlot} (Figura pág. {$correctMeta['page_number']}: {$correctMeta['filename']}) — {$explanation}", 850),
+                'options' => is_array($entry['slot_descriptions'] ?? null) ? $entry['slot_descriptions'] : [],
+                'image_options' => $imageOptions,
+            ];
+            $added++;
+        }
+
+        $state['traces'][] = [
+            'node' => 'image_choice',
+            'label' => $typeLabel,
+            'status' => 'succeeded',
+            'count' => $added,
+            'images_sent' => count($loadedImages),
+            'tokens' => $res['total_tokens'],
+            'log_id' => $res['log_id'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  list<string>  $sectionTitles
+     */
+    private function executeScenarioNode(array &$state, string $baseTitle, array $sectionTitles): ?int
+    {
+        $topicsSummary = $sectionTitles !== [] ? implode(', ', array_slice($sectionTitles, 0, 8)) : "Páginas {$state['page_start']}–{$state['page_end']}";
+        $excerpt = mb_substr((string) $state['context_excerpt'], 0, 16000);
+
+        $prompt = <<<PROMPT
+Diseña un escenario práctico de evaluación académica basado en "{$state['source_title']}" ({$topicsSummary}).
+Devuelve `body` y `goal`.
+
+CONTENIDO DE REFERENCIA:
+{$excerpt}
+PROMPT;
+
+        try {
+            $res = $this->gemini->generateJson([
+                'system' => 'Diseñas escenarios de evaluación académica claros y aplicables. Responde en JSON válido en español.',
+                'prompt' => $prompt,
+                'schema' => [
+                    'type' => 'OBJECT',
+                    'required' => ['body', 'goal'],
+                    'properties' => [
+                        'body' => ['type' => 'STRING'],
+                        'goal' => ['type' => 'STRING'],
+                    ],
+                ],
+                'extracted_type' => 'Nodo grafo: Escenario de evaluación',
+                'institution_id' => $state['institution_id'],
+                'group_id' => $state['group_id'],
+                'user_id' => $state['user_id'],
+                'material_id' => $state['source_material_id'],
+            ]);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $state['total_tokens'] += $res['total_tokens'];
+        $scenarioBody = trim((string) ($res['data']['body'] ?? ''));
+        $goal = trim((string) ($res['data']['goal'] ?? ''));
+        if ($scenarioBody === '') {
+            return null;
+        }
+
+        return $this->persistGeneratedScenario(
+            institutionId: (int) $state['institution_id'],
+            groupId: $state['group_id'] !== null ? (int) $state['group_id'] : null,
+            userId: (int) $state['user_id'],
+            baseTitle: $baseTitle,
+            scenarioBody: $scenarioBody,
+            scenarioGoal: $goal,
+        );
+    }
+
+    /**
+     * @param  list<object>  $chunks
+     */
+    private function boundedContext(array $chunks, string $rawText, int $maxChars): string
+    {
+        if (mb_strlen($rawText) <= $maxChars || count($chunks) <= 2) {
+            return mb_substr($rawText, 0, $maxChars);
+        }
+
+        $avgLen = max(400, (int) ceil($maxChars / min(count($chunks), 24)));
+        $targetCount = max(4, (int) floor($maxChars / $avgLen));
+        $step = max(1.0, count($chunks) / $targetCount);
+
+        $selected = [];
+        $usedIndices = [];
+        for ($i = 0; $i < $targetCount; $i++) {
+            $idx = min(count($chunks) - 1, (int) floor($i * $step));
+            if (isset($usedIndices[$idx])) {
+                continue;
+            }
+            $usedIndices[$idx] = true;
+            $chunk = $chunks[$idx];
+            $header = $chunk->heading_path ? " [{$chunk->heading_path}]" : '';
+            $selected[] = "[Página {$chunk->page_number}{$header}]\n{$chunk->content}";
+        }
+
+        return mb_substr(implode("\n\n", $selected), 0, $maxChars);
+    }
+
+    private function singleLine(string $text, int $maxChars): string
+    {
+        $clean = preg_replace('/\s+/u', ' ', trim($text)) ?? trim($text);
+
+        return mb_strlen($clean) > $maxChars
+            ? rtrim(mb_substr($clean, 0, $maxChars - 1)).'…'
+            : $clean;
+    }
+}

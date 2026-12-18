@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Filament\Academic\ApiConsumptions;
 use App\Filament\Pages\ActivateRepresentative;
 use App\Filament\Pages\PortalLogin;
 use App\Filament\Pages\Workspace;
@@ -67,6 +68,7 @@ class PortalPanelsProvider extends ServiceProvider
                 'Organización',
                 'Evaluaciones',
                 'Biblioteca',
+                'Monitoreo',
             ]);
             $panel->discoverPages(in: app_path('Filament/Academic'), for: 'App\\Filament\\Academic');
             $panel->routes(fn () => Route::get('/activar/{user}/{token}', ActivateRepresentative::class)
@@ -74,7 +76,11 @@ class PortalPanelsProvider extends ServiceProvider
         }
 
         if ($role === 'superuser') {
-            $panel->default()->resources([RoleResource::class])->plugin(FilamentShieldPlugin::make());
+            $panel->default()
+                ->navigationGroups(['Monitoreo'])
+                ->pages([ApiConsumptions::class])
+                ->resources([RoleResource::class])
+                ->plugin(FilamentShieldPlugin::make());
         }
 
         return $panel;

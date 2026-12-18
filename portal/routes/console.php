@@ -2,6 +2,7 @@
 
 use App\Models\User;
 use App\Services\OralResults;
+use App\Services\Questionnaire;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
@@ -137,3 +138,27 @@ Artisan::command('educa:results', function () {
 })->purpose('Importar transcripciones y sugerencias de las llamadas finalizadas');
 
 Schedule::command('educa:results')->everyMinute()->withoutOverlapping(10);
+
+Artisan::command('educa:documents', function () {
+    $pending = DB::table('materials')
+        ->where('kind', 'questions')
+        ->whereNotNull('parse_job')
+        ->orderBy('id')
+        ->get();
+
+    foreach ($pending as $material) {
+        try {
+            $result = app(Questionnaire::class)->result((string) $material->parse_job, $material);
+            if ($result !== null) {
+                DB::table('materials')
+                    ->where('id', $material->id)
+                    ->where('parse_job', $material->parse_job)
+                    ->update([...$result, 'parse_job' => null, 'updated_at' => now()]);
+            }
+        } catch (Throwable $error) {
+            logger()->warning('Error al procesar documento en LlamaCloud', ['material' => $material->id, 'type' => $error::class]);
+        }
+    }
+})->purpose('Completar extracciones pendientes de libros e imágenes en LlamaCloud');
+
+Schedule::command('educa:documents')->everyMinute()->withoutOverlapping(10);

@@ -355,4 +355,20 @@ class TeacherController extends Controller
 
         return back()->with('notice', 'Calificación guardada.');
     }
+
+    public function bookImage(Request $request, int $image): Response
+    {
+        $this->tenant($request);
+        $query = DB::table('book_images')
+            ->join('materials', 'materials.id', '=', 'book_images.material_id')
+            ->where('book_images.id', $image);
+        Practices::applyScope($query, $request->user(), 'materials');
+        $record = $query->first(['book_images.*']);
+        abort_unless($record && Storage::disk('local')->exists($record->storage_path), 404);
+
+        return response(Storage::disk('local')->get($record->storage_path), 200, [
+            'Content-Type' => $record->mime_type ?: 'image/png',
+            'Cache-Control' => 'private, max-age=3600',
+        ]);
+    }
 }

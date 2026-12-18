@@ -3,14 +3,22 @@
 namespace App\Filament\Pages;
 
 use App\Models\Material;
+use App\Services\BookIndexer;
+use App\Services\Practices;
+use App\Services\QuestionGraph;
 use App\Services\Questionnaire;
 use App\Services\TeachingExamples;
+use Carbon\Carbon;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Checkbox;
+use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Grid;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Get;
 use Filament\Notifications\Notification;
 use Filament\Tables;
 use Filament\Tables\Columns\TextColumn;
@@ -50,7 +58,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return Material::query()
             ->join('users', 'users.id', '=', 'materials.user_id')
             ->leftJoin('groups', 'groups.id', '=', 'materials.group_id')
-            ->tap(fn (Builder $q) => \App\Services\Practices::applyScope($q, $user, 'materials'))
+            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'materials'))
             ->where('materials.kind', static::KIND)
             ->select(['materials.*', 'users.name as author_name', 'groups.name as group_name']);
     }
@@ -72,9 +80,25 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->weight('semibold')
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
-                    ->description(fn (Material $record) => $record->parse_job
-                        ? 'Procesando extracción en LlamaCloud…'
-                        : Str::limit(trim((string) ($record->body ?: 'Sin contenido')), 90)),
+                    ->description(function (Material $record) use ($isDocuments): string {
+                        if ($record->parse_job) {
+                            return 'Procesando extracción en LlamaCloud…';
+                        }
+                        if ($isDocuments && ($record->page_count > 0 || $record->images_count > 0)) {
+                            $meta = [];
+                            if ($record->page_count > 0) {
+                                $meta[] = $record->page_count.' págs.';
+                            }
+                            if ($record->images_count > 0) {
+                                $meta[] = $record->images_count.' imgs.';
+                            }
+                            $preview = Str::limit(trim((string) ($record->body ?: 'Libro indexado listo para grafo IA')), 65);
+
+                            return implode(' · ', $meta).' — '.$preview;
+                        }
+
+                        return Str::limit(trim((string) ($record->body ?: 'Sin contenido')), 90);
+                    }),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -100,6 +124,9 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             return 'Listo';
                         }
                         $lines = array_values(array_filter(array_map('trim', preg_split('/\R/u', (string) $record->body))));
+                        if ($lines === [] && $record->page_count > 0) {
+                            return $record->page_count.' págs. indexadas';
+                        }
 
                         return count($lines).' '.(count($lines) === 1 ? 'pregunta' : 'preguntas');
                     })
@@ -108,7 +135,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 TextColumn::make('updated_at')
                     ->label('Actualizado (EC)')
                     ->sortable()
-                    ->formatStateUsing(fn ($state) => $state ? \Carbon\Carbon::parse($state, 'UTC')->timezone($tz)->format('d/m/Y H:i') : '—'),
+                    ->formatStateUsing(fn ($state) => $state ? Carbon::parse($state, 'UTC')->timezone($tz)->format('d/m/Y H:i') : '—'),
             ])
             ->filters([
                 SelectFilter::make('group_id')
@@ -125,17 +152,11 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->label('Ver')
                     ->icon('heroicon-o-eye')
                     ->color('gray')
+                    ->modalWidth('4xl')
                     ->modalHeading(fn (Material $record) => $record->title)
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Cerrar')
-                    ->modalContent(fn (Material $record) => new HtmlString(
-                        '<div class="space-y-3 text-sm">'
-                        .'<div style="white-space:pre-wrap">'.e($record->body ?: 'Sin contenido registrado.').'</div>'
-                        .($isDocuments && filled($record->expected)
-                            ? '<div class="pt-3 border-t border-gray-200 dark:border-gray-700"><strong>Respuestas esperadas</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->expected).'</div></div>'
-                            : '')
-                        .'</div>'
-                    )),
+                    ->modalContent(fn (Material $record) => $this->renderMaterialModal($record, $isDocuments)),
 
                 Tables\Actions\Action::make('refresh')
                     ->label('Consultar extracción')
@@ -150,7 +171,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->form($this->fields())
                     ->fillForm(fn (Material $record) => [
                         'group_id' => $record->group_id,
-                        'document' => $record->document,
+                        'document' => $record->document ? mb_substr((string) $record->document, 0, 32000) : null,
                         'expected' => $record->expected,
                         ...($record->details ? json_decode($record->details, true) : ['title' => $record->title, 'body' => $record->body]),
                     ])
@@ -168,29 +189,292 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->emptyStateDescription('Usa las acciones de arriba para crear el primer elemento de tu biblioteca.');
     }
 
+    private function renderMaterialModal(Material $record, bool $isDocuments): HtmlString
+    {
+        $html = '<div class="space-y-4 text-sm">';
+        $html .= '<div style="white-space:pre-wrap">'.e($record->body ?: 'Documento indexado sin preguntas directas. Usa «Generar preguntas con grafo IA» arriba para crear cuestionarios por capítulo.').'</div>';
+
+        if ($isDocuments && filled($record->expected)) {
+            $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
+                .'<strong>Respuestas esperadas</strong>'
+                .'<div class="mt-1" style="white-space:pre-wrap">'.e($record->expected).'</div>'
+                .'</div>';
+        }
+
+        if ($isDocuments) {
+            $details = $record->details ? (json_decode((string) $record->details, true) ?: []) : [];
+            $graphItems = is_array($details['graph_items'] ?? null) ? $details['graph_items'] : [];
+            $visualItems = array_values(array_filter($graphItems, fn (array $item): bool => ! empty($item['image_options'])));
+
+            if ($visualItems !== []) {
+                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
+                    .'<strong>Preguntas visuales con figuras originales del libro</strong><div class="mt-2 space-y-3">';
+                foreach ($visualItems as $item) {
+                    $html .= '<div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">'
+                        .'<div class="font-medium">'.e((string) ($item['compiled_question'] ?? '')).'</div>'
+                        .'<div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">';
+                    foreach ($item['image_options'] as $opt) {
+                        $url = route('library.image', ['image' => (int) $opt['image_id']]);
+                        $mark = ! empty($opt['marked_x']) ? '[X]' : '[ ]';
+                        $borderClass = ! empty($opt['marked_x'])
+                            ? 'border-teal-600 ring-2 ring-teal-500/30'
+                            : 'border-gray-200 dark:border-gray-700';
+                        $html .= '<div class="rounded border p-2 text-xs '.$borderClass.'">'
+                            .'<img src="'.e($url).'" alt="'.e((string) $opt['filename']).'" class="mb-1 h-24 w-full object-contain rounded bg-gray-50" />'
+                            .'<div class="font-semibold">'.e($mark.' '.$opt['slot']).' · pág. '.(int) $opt['page_number'].'</div>'
+                            .'</div>';
+                    }
+                    $html .= '</div></div>';
+                }
+                $html .= '</div></div>';
+            }
+
+            $sections = DB::table('book_sections')
+                ->where('material_id', $record->id)
+                ->orderBy('position')
+                ->limit(40)
+                ->get();
+            if ($sections->isNotEmpty()) {
+                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
+                    .'<strong>Índice jerárquico detectado (PageIndex)</strong>'
+                    .'<ul class="mt-1 space-y-1 text-xs text-gray-600 dark:text-gray-300">';
+                foreach ($sections as $sec) {
+                    $indent = $sec->level > 1 ? 'pl-4' : 'font-semibold';
+                    $html .= '<li class="'.$indent.'">'.e($sec->title).' (págs. '.(int) $sec->page_start.'–'.(int) $sec->page_end.' · ~'.(int) $sec->token_estimate.' tokens)</li>';
+                }
+                $html .= '</ul></div>';
+            }
+
+            $images = DB::table('book_images')
+                ->where('material_id', $record->id)
+                ->orderBy('page_number')
+                ->limit(16)
+                ->get();
+            if ($images->isNotEmpty()) {
+                $html .= '<div class="pt-3 border-t border-gray-200 dark:border-gray-700">'
+                    .'<strong>Figuras extraídas del documento por LlamaParse ('.(int) $record->images_count.')</strong>'
+                    .'<div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">';
+                foreach ($images as $img) {
+                    $url = route('library.image', ['image' => $img->id]);
+                    $html .= '<div class="rounded border border-gray-200 p-2 text-xs dark:border-gray-700">'
+                        .'<img src="'.e($url).'" alt="'.e($img->filename).'" class="mb-1 h-24 w-full object-contain rounded bg-gray-50" />'
+                        .'<div class="truncate font-medium">Pág. '.(int) $img->page_number.' · '.e($img->filename).'</div>'
+                        .'</div>';
+                }
+                $html .= '</div></div>';
+            }
+        }
+
+        $html .= '</div>';
+
+        return new HtmlString($html);
+    }
+
     protected function getHeaderActions(): array
     {
-        return [Action::make('create')->label(static::LABEL)->modalSubmitActionLabel('Guardar')->form([TeachingExamples::selector(static::KIND), ...$this->fields()])->action(fn (array $data) => $this->saveMaterial($this->prepare($data))),
-            Action::make('upload')->label('Extraer de documento')->visible(static::KIND === 'questions')->form([
-                TextInput::make('title')->label('Nombre del cuestionario')->helperText('Usa un nombre que puedas reconocer cuando elijas las preguntas de una evaluación.')->required()->maxLength(150),
-                FileUpload::make('file')->label('TXT, PDF o DOCX')->helperText('Los PDF y DOCX se procesan en LlamaCloud. El texto se conserva como fuente para el agente. Revisa las preguntas y soluciones antes de publicar.')->acceptedFileTypes(['text/plain', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])->required()->maxSize(10240)->storeFiles(false),
-            ])->action(function (array $data) {
-                abort_unless(static::KIND === 'questions', 403);
-                $this->library();
-                try {
-                    $result = app(Questionnaire::class)->upload($data['file']);
-                } catch (\Throwable) {
-                    Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración de LlamaCloud.')->send();
+        $groupOptions = $this->library()->groupOptions();
+        $defaultGroupId = auth()->user()->role === 'teacher' && count($groupOptions) === 1
+            ? (int) array_key_first($groupOptions)
+            : null;
 
-                    return;
-                }
-                $this->saveMaterial(['title' => $data['title'], ...$result]);
-            })];
+        return [
+            Action::make('create')
+                ->label(static::LABEL)
+                ->modalSubmitActionLabel('Guardar')
+                ->form([TeachingExamples::selector(static::KIND), ...$this->fields()])
+                ->action(fn (array $data) => $this->saveMaterial($this->prepare($data))),
+
+            Action::make('upload')
+                ->label('Extraer de documento')
+                ->icon('heroicon-o-arrow-up-tray')
+                ->visible(static::KIND === 'questions')
+                ->form([
+                    TextInput::make('title')
+                        ->label('Nombre del libro o cuestionario')
+                        ->helperText('Usa un nombre identificable (ej. Biología General · Edición 2026) para elegir capítulos o generar preguntas.')
+                        ->required()
+                        ->maxLength(150),
+                    Select::make('group_id')
+                        ->label('Grupo')
+                        ->placeholder('Personal / sin grupo')
+                        ->searchable()
+                        ->options($groupOptions)
+                        ->default($defaultGroupId)
+                        ->visible($groupOptions !== []),
+                    Select::make('tier')
+                        ->label('Modo de extracción LlamaParse')
+                        ->options([
+                            'cost_effective' => 'Económico con tablas (3 créd./pág. · recomendado para libros de 300–1 200 págs.)',
+                            'agentic' => 'Agéntico avanzado (10 créd./pág. · escaneos complejos o ecuaciones densas)',
+                            'fast' => 'Texto rápido (1 créd./pág. · sin modelo visual)',
+                        ])
+                        ->default((string) config('exam.llama_tier', 'cost_effective'))
+                        ->required(),
+                    Checkbox::make('extract_images')
+                        ->label('Extraer figuras y diagramas originales del PDF (para preguntas con imágenes)')
+                        ->default(true),
+                    FileUpload::make('file')
+                        ->label('TXT, PDF o DOCX (hasta 150 MB)')
+                        ->helperText('Los PDF y DOCX se indexan por capítulos y páginas en LlamaCloud sin bloquear tu sesión.')
+                        ->acceptedFileTypes([
+                            'text/plain',
+                            'application/pdf',
+                            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                        ])
+                        ->required()
+                        ->maxSize(153600)
+                        ->storeFiles(false),
+                ])
+                ->action(function (array $data): void {
+                    abort_unless(static::KIND === 'questions', 403);
+                    $library = $this->library();
+                    $groupId = $library->resolveGroupId($data['group_id'] ?? null);
+                    try {
+                        $result = app(Questionnaire::class)->upload($data['file'], [
+                            'tier' => $data['tier'] ?? 'cost_effective',
+                            'extract_images' => (bool) ($data['extract_images'] ?? true),
+                            'group_id' => $groupId,
+                        ]);
+                    } catch (\Throwable) {
+                        Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración de LlamaCloud.')->send();
+
+                        return;
+                    }
+                    $id = $this->saveMaterial([
+                        'title' => $data['title'],
+                        'group_id' => $groupId,
+                        ...$result,
+                    ]);
+                    if (empty($result['parse_job']) && ! empty($result['document'])) {
+                        app(BookIndexer::class)->indexPlainText($id, (string) $result['document']);
+                    }
+                    Notification::make()->success()->title('Documento registrado en la biblioteca.')->send();
+                }),
+
+            Action::make('generateGraph')
+                ->label('Generar preguntas con grafo IA')
+                ->icon('heroicon-o-sparkles')
+                ->color('primary')
+                ->modalWidth('3xl')
+                ->modalHeading('Orquestador de preguntas por capítulos (PageIndex + Gemini)')
+                ->modalDescription('Selecciona el libro o documento indexado, acota los capítulos o rango de páginas del parcial y marca los nodos de tipos de pregunta que deseas ejecutar.')
+                ->modalSubmitActionLabel('Ejecutar grafo')
+                ->visible(static::KIND === 'questions')
+                ->form([
+                    Select::make('source_material_id')
+                        ->label('Libro o documento fuente')
+                        ->options(fn () => $this->records()
+                            ->whereNull('parse_job')
+                            ->orderByDesc('id')
+                            ->pluck('title', 'id')
+                            ->all())
+                        ->searchable()
+                        ->required()
+                        ->live(),
+
+                    Select::make('section_ids')
+                        ->label('Capítulos / secciones del índice (PageIndex · 0 tokens)')
+                        ->multiple()
+                        ->searchable()
+                        ->placeholder('Todo el documento o usar rango manual de páginas debajo')
+                        ->options(fn (Get $get): array => filled($get('source_material_id'))
+                            ? app(BookIndexer::class)->sectionOptions((int) $get('source_material_id'))
+                            : [])
+                        ->helperText('Elige p. ej. Capítulo 1 y Capítulo 2 para recortar solo esas páginas en SQL antes de invocar Gemini.'),
+
+                    Grid::make(3)->schema([
+                        TextInput::make('page_start')
+                            ->label('Página inicial (opcional)')
+                            ->integer()
+                            ->minValue(1)
+                            ->placeholder('Ej. 12'),
+                        TextInput::make('page_end')
+                            ->label('Página final (opcional)')
+                            ->integer()
+                            ->minValue(1)
+                            ->placeholder('Ej. 48'),
+                        TextInput::make('questions_per_type')
+                            ->label('Preguntas por cada nodo')
+                            ->integer()
+                            ->minValue(1)
+                            ->maxValue(10)
+                            ->default(2)
+                            ->required(),
+                    ]),
+
+                    TextInput::make('title')
+                        ->label('Nombre del cuestionario resultante')
+                        ->placeholder('Parcial 1 · Capítulos 1 al 2')
+                        ->required()
+                        ->maxLength(150),
+
+                    Select::make('group_id')
+                        ->label('Grupo')
+                        ->placeholder('Personal / sin grupo')
+                        ->searchable()
+                        ->options($groupOptions)
+                        ->default($defaultGroupId)
+                        ->visible($groupOptions !== []),
+
+                    CheckboxList::make('question_types')
+                        ->label('Nodos del grafo a ejecutar (uno por tipo de pregunta)')
+                        ->options(QuestionGraph::QUESTION_TYPES)
+                        ->default(['multiple_choice', 'open_ended', 'true_false'])
+                        ->columns(2)
+                        ->required()
+                        ->helperText('El nodo de imágenes utiliza únicamente diagramas reales extraídos del PDF en las páginas elegidas.'),
+
+                    Checkbox::make('create_scenario')
+                        ->label('Generar también un escenario práctico en Biblioteca con estos mismos capítulos')
+                        ->default(true),
+                ])
+                ->action(function (array $data): void {
+                    abort_unless(static::KIND === 'questions', 403);
+                    $library = $this->library();
+                    $sourceId = (int) $data['source_material_id'];
+                    abort_unless($this->records()->where('materials.id', $sourceId)->exists(), 404);
+                    $groupId = $library->resolveGroupId($data['group_id'] ?? null);
+
+                    try {
+                        $summary = app(QuestionGraph::class)->run([
+                            'source_material_id' => $sourceId,
+                            'title' => $data['title'],
+                            'group_id' => $groupId,
+                            'institution_id' => (int) auth()->user()->institution_id,
+                            'user_id' => (int) auth()->id(),
+                            'section_ids' => $data['section_ids'] ?? [],
+                            'page_start' => $data['page_start'] ?? null,
+                            'page_end' => $data['page_end'] ?? null,
+                            'question_types' => $data['question_types'] ?? [],
+                            'questions_per_type' => (int) ($data['questions_per_type'] ?? 2),
+                            'create_scenario' => (bool) ($data['create_scenario'] ?? false),
+                        ]);
+                    } catch (\Throwable $error) {
+                        Notification::make()
+                            ->danger()
+                            ->title('No se pudo completar el grafo IA')
+                            ->body($error->getMessage())
+                            ->send();
+
+                        return;
+                    }
+
+                    $extra = $summary['scenario_material_id'] ? ' También se creó el escenario en Biblioteca.' : '';
+                    $traceNote = ! empty($summary['langsmith_run_id'])
+                        ? ' LangSmith Run: '.$summary['langsmith_run_id'].'.'
+                        : '';
+                    Notification::make()
+                        ->success()
+                        ->title("LangGraph completado: {$summary['questions_count']} preguntas ({$summary['total_tokens']} tokens).")
+                        ->body('Ya puedes usarlo para crear escenarios y evaluaciones.'.$extra.$traceNote)
+                        ->send();
+                }),
+        ];
     }
 
     private function fields(): array
     {
-        [$noun,$help,$hint] = match (static::KIND) {
+        [$noun, $help, $hint] = match (static::KIND) {
             'scenario' => ['del escenario', 'Describe la situación, el rol del participante y el problema que deberá resolver. Este texto se muestra al iniciar la práctica.', 'Trabajas en soporte y recibes una llamada por un pedido retrasado.'],
             'rubric' => ['de la rúbrica', 'Explica qué evidencia debe buscar quien califica. Puedes escribir toda la guía aquí o desglosar los puntos debajo.', 'Valora la precisión del procedimiento y la claridad de la respuesta.'],
             'questions' => ['del cuestionario', 'Escribe una pregunta por línea, en el orden de la llamada. Cada turno dura 60 segundos. Omite las respuestas.', '¿Cómo verificarías el resultado?'],
@@ -239,7 +523,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         if (static::KIND === 'questions') {
             Questionnaire::checkExpected($data['body'], $data['expected'] ?? null);
             $extra = ['document' => $data['document'] ?? null, 'expected' => $data['expected'] ?? null];
-            unset($data['document'],$data['expected']);
+            unset($data['document'], $data['expected']);
         }
         $body = TeachingExamples::content($data);
         if (mb_strlen($body) > 16000) {
@@ -252,11 +536,12 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return [...$extra, 'group_id' => $groupId, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
     }
 
-    private function saveMaterial(array $data): void
+    private function saveMaterial(array $data): int
     {
         $library = $this->library();
         $groupId = array_key_exists('group_id', $data) ? $data['group_id'] : $library->resolveGroupId(null);
-        DB::table('materials')->insert([
+
+        return (int) DB::table('materials')->insertGetId([
             ...$data,
             'group_id' => $groupId,
             'institution_id' => auth()->user()->institution_id,
@@ -273,7 +558,11 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->fillForm(function (array $arguments) {
                 $row = $this->records()->where('id', $arguments['id'])->firstOrFail();
 
-                return ['document' => $row->document, 'expected' => $row->expected, ...($row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body])];
+                return [
+                    'document' => $row->document ? mb_substr((string) $row->document, 0, 32000) : null,
+                    'expected' => $row->expected,
+                    ...($row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body]),
+                ];
             })
             ->action(fn (array $arguments, array $data) => $this->records()->where('id', $arguments['id'])->update([...$this->prepare($data), 'parse_job' => null, 'updated_at' => now()]));
     }
@@ -283,7 +572,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         abort_unless(static::KIND === 'questions', 403);
         $record = $this->records()->whereNotNull('parse_job')->where('id', $id)->firstOrFail();
         try {
-            $result = app(Questionnaire::class)->result($record->parse_job);
+            $result = app(Questionnaire::class)->result($record->parse_job, $record);
         } catch (\Throwable) {
             $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update(['updated_at' => now()]);
             Notification::make()->danger()->title('Extracción fallida. Reintenta o edita las preguntas manualmente.')->send();

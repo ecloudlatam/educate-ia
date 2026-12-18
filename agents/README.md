@@ -18,3 +18,17 @@ Si ya hay un `ELEVENLABS_AGENT_ID`, el comando **actualiza** el agente base, la 
 - Los documentos de hasta 16 000 caracteres usan contexto completo. Para documentos mayores se solicita el índice multilingüe de ElevenLabs. Las ramas existentes conservan su versión. Los documentos y ramas persisten en el proveedor.
 - Las soluciones esperadas y la rúbrica se usan como criterios privados del análisis posterior. El portal importa las intervenciones según sus marcas de tiempo y presenta una nota sugerida al docente. Revisa el documento para evitar incluir datos privados o claves dentro del texto consultable.
 - La herramienta de cliente `confirmar_respuesta` recibe el número de pregunta. El portal comprueba el turno y la sesión. El navegador comunica el vencimiento sin cerrar la conexión. Una interrupción de red puede requerir una nueva conexión al siguiente turno.
+
+## LangGraph y LangSmith Studio
+
+El grafo de generación de preguntas por capítulos (`educa_question_graph`) está definido en [question_graph.py](question_graph.py) y registrado en [langgraph.json](langgraph.json) (y en el `langgraph.json` de la raíz).
+
+1. Configura `GEMINI_API_KEY`, `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` y `LANGSMITH_PROJECT=educate-ia` en `agents/.env`.
+2. Para abrir e inspeccionar visualmente todos los nodos y estados del grafo en **LangSmith / LangGraph Studio**, instala el CLI y levanta el servidor de desarrollo:
+
+```sh
+pip install -U "langgraph-cli[inmem]" -r agents/requirements.txt
+langgraph dev
+```
+
+Esto levanta el servidor local en `http://127.0.0.1:2024` y abre **LangSmith Studio** mostrando el nodo `index_slice`, la bifurcación paralela a los 7 nodos por tipo de pregunta (`node_multiple_choice`, `node_open_ended`, `node_true_false`, `node_fill_blank`, `node_matching`, `node_sequence`, `node_image_choice`), `join_questions`, `node_scenario` y `compile_material`.

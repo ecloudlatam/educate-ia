@@ -7,6 +7,7 @@ use App\Models\Attempt;
 use App\Models\Institution;
 use App\Models\User;
 use App\Services\AccountInvitations;
+use App\Services\BookIndexer;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
 use App\Services\Questionnaire;
@@ -17,6 +18,7 @@ use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Get;
 use Filament\Forms\Set;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -716,9 +718,36 @@ class Workspace extends Page implements HasTable
                     $set($key, $source?->body ?? '');
                     if ($key === 'questions') {
                         $set('expected', $source?->expected);
-                        $set('document', $source?->document);
+                        $set('document', $source?->document ? mb_substr((string) $source->document, 0, 32000) : null);
+                        $set('book_section_ids', []);
                     }
                 });
+            if ($key === 'questions') {
+                $fields[] = Select::make('book_section_ids')
+                    ->label('Capítulos del libro para el conocimiento del agente (opcional)')
+                    ->multiple()
+                    ->searchable()
+                    ->dehydrated(false)
+                    ->options(function (Get $get): array {
+                        $templateId = (int) ($get('questions_template') ?: 0);
+                        if ($templateId <= 0) {
+                            return [];
+                        }
+
+                        return app(BookIndexer::class)->sectionOptions($templateId);
+                    })
+                    ->visible(fn (Get $get): bool => filled($get('questions_template')) && app(BookIndexer::class)->sectionOptions((int) $get('questions_template')) !== [])
+                    ->live()
+                    ->afterStateUpdated(function (Set $set, Get $get, $state): void {
+                        $templateId = (int) ($get('questions_template') ?: 0);
+                        if ($templateId <= 0 || empty($state)) {
+                            return;
+                        }
+                        $slice = app(BookIndexer::class)->slice($templateId, array_map('intval', (array) $state));
+                        $set('document', mb_substr($slice['text'], 0, 32000));
+                    })
+                    ->helperText('Recorta solo los capítulos evaluados para el RAG de ElevenLabs sin cargar todo el libro.');
+            }
             $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
             if ($key === 'questions') {
                 $fields[] = Textarea::make('expected')->label('Respuestas esperadas para la revisión')->rows(5)->maxLength(30000)->helperText('Una solución por línea en el mismo orden que las preguntas. Usa un guion si no se especifica. Si cambias el orden, ajusta también las soluciones.');

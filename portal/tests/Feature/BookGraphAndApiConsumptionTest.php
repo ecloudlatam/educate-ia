@@ -1,0 +1,389 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Academic\ApiConsumptions;
+use App\Filament\Academic\Documents;
+use App\Filament\Pages\Workspace;
+use App\Models\User;
+use Filament\Facades\Filament;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class BookGraphAndApiConsumptionTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function member(int $tenant, string $role = 'teacher'): User
+    {
+        $user = User::factory()->create(['institution_id' => $tenant, 'role' => $role]);
+        $user->assignRole($role);
+
+        return $user;
+    }
+
+    private function institution(): int
+    {
+        return (int) DB::table('institutions')->insertGetId(['name' => fake()->unique()->company()]);
+    }
+
+    public function test_llamaparse_extracts_chapters_and_images_runs_question_graph_nodes_and_logs_api_consumption(): void
+    {
+        Storage::fake('local');
+        config([
+            'exam.llama_key' => 'llama-test-key',
+            'exam.gemini_key' => 'gemini-test-key',
+            'exam.gemini_model' => 'gemini-2.5-flash',
+        ]);
+
+        $tenant = $this->institution();
+        $rep = $this->member($tenant, 'representative');
+        $teacher = $this->member($tenant, 'teacher');
+        $outsider = $this->member($this->institution(), 'teacher');
+
+        $groupId = (int) DB::table('groups')->insertGetId([
+            'institution_id' => $tenant,
+            'name' => 'Biología Semestre 1',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $teacher->syncInstitutionGroups([$groupId]);
+
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'group_id' => $groupId,
+            'user_id' => $teacher->id,
+            'kind' => 'questions',
+            'title' => 'Libro Biología Celular (300 págs)',
+            'body' => '',
+            'parse_job' => 'job-book-300',
+            'parse_options' => json_encode(['tier' => 'cost_effective', 'extract_images' => true]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.cloud.llamaindex.ai/api/v2/parse/job-book-300*' => Http::response([
+                'job' => ['status' => 'COMPLETED'],
+                'markdown' => [
+                    'pages' => [
+                        ['page' => 1, 'success' => true, 'markdown' => "# Capítulo 1: La Célula\nLa célula es la unidad estructural de los seres vivos. La mitocondria produce ATP."],
+                        ['page' => 2, 'success' => true, 'markdown' => "## 1.1 Membrana Plasmática\n| Componente | Función |\n|---|---|\n| Fosfolípidos | Bicapa selectiva |"],
+                        ['page' => 3, 'success' => false, 'markdown' => ''],
+                        ['page' => 4, 'success' => true, 'markdown' => "# Capítulo 2: Genética Molecular\nEl ADN almacena información hereditaria mediante nucleótidos exclusivos del capítulo dos."],
+                    ],
+                ],
+                'images_content_metadata' => [
+                    'images' => [
+                        [
+                            'filename' => 'page_1_mitocondria.png',
+                            'page_number' => 1,
+                            'presigned_url' => 'https://storage.llamacloud.test/img1.png',
+                        ],
+                        [
+                            'filename' => 'page_4_adn.png',
+                            'page_number' => 4,
+                            'presigned_url' => 'https://storage.llamacloud.test/img2.png',
+                        ],
+                    ],
+                ],
+            ]),
+            'storage.llamacloud.test/*' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            'generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'items' => [[
+                                    'topic' => 'Producción de ATP',
+                                    'page_ref' => 1,
+                                    'compiled_question' => '¿Qué orgánulo produce ATP? Opciones: A) Mitocondria | B) Ribosoma | C) Lisosoma | D) Aparato de Golgi',
+                                    'compiled_answer' => 'A) Mitocondria — produce ATP en la respiración celular (pág. 1).',
+                                    'options' => ['A) Mitocondria', 'B) Ribosoma', 'C) Lisosoma', 'D) Aparato de Golgi'],
+                                ]],
+                            ], JSON_UNESCAPED_UNICODE),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 420, 'candidatesTokenCount' => 95, 'totalTokenCount' => 515],
+                ])
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'items' => [[
+                                    'topic' => 'Bicapa lipídica',
+                                    'page_ref' => 2,
+                                    'compiled_question' => 'Verdadero o falso: Los fosfolípidos forman una bicapa selectiva en la membrana plasmática.',
+                                    'compiled_answer' => 'Verdadero — tabla de componentes de la página 2.',
+                                ]],
+                            ], JSON_UNESCAPED_UNICODE),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 410, 'candidatesTokenCount' => 70, 'totalTokenCount' => 480],
+                ])
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'items' => [[
+                                    'prompt_stem' => 'Seleccione la imagen correcta con una X que muestra la mitocondria celular:',
+                                    'correct_slot' => 'IMG_1',
+                                    'explanation' => 'La figura de la página 1 ilustra la estructura mitocondrial.',
+                                    'slot_descriptions' => ['IMG_1: Diagrama de mitocondria'],
+                                ]],
+                            ], JSON_UNESCAPED_UNICODE),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 680, 'candidatesTokenCount' => 110, 'totalTokenCount' => 790],
+                ])
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'body' => 'Eres asistente de laboratorio y debes explicar la función energética de la célula y su membrana.',
+                                'goal' => 'Diferenciar la producción de ATP y la permeabilidad selectiva.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 350, 'candidatesTokenCount' => 85, 'totalTokenCount' => 435],
+                ]),
+        ]);
+
+        // 1. Automatic scheduled command processes LlamaParse result, indexes chapters/chunks, and downloads images
+        $this->artisan('educa:documents')->assertSuccessful();
+
+        $updatedBook = DB::table('materials')->find($materialId);
+        $this->assertNull($updatedBook->parse_job);
+        $this->assertSame(4, (int) $updatedBook->page_count);
+        $this->assertSame(2, (int) $updatedBook->images_count);
+
+        $sections = DB::table('book_sections')->where('material_id', $materialId)->orderBy('position')->get();
+        $this->assertGreaterThanOrEqual(2, $sections->count());
+        $chapterOne = $sections->firstWhere('title', 'Capítulo 1: La Célula');
+        $chapterTwo = $sections->firstWhere('title', 'Capítulo 2: Genética Molecular');
+        $this->assertNotNull($chapterOne);
+        $this->assertNotNull($chapterTwo);
+        $this->assertSame(1, (int) $chapterOne->page_start);
+        $this->assertSame(4, (int) $chapterTwo->page_start);
+
+        // Verify extracted image route works for authorized group member and blocks outsiders
+        $firstImage = DB::table('book_images')->where('material_id', $materialId)->orderBy('page_number')->first();
+        $this->assertNotNull($firstImage);
+        $this->actingAs($teacher)->get(route('library.image', $firstImage->id))->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->actingAs($outsider)->get(route('library.image', $firstImage->id))->assertNotFound();
+
+        // 2. Teacher executes the Question Graph selecting ONLY Chapter 1 (pages 1-2) and 3 question-type nodes + scenario
+        $this->actingAs($teacher);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+
+        Livewire::test(Documents::class)
+            ->callAction('generateGraph', [
+                'source_material_id' => $materialId,
+                'section_ids' => [$chapterOne->id],
+                'questions_per_type' => 1,
+                'title' => 'Parcial 1 · Capítulo 1 Célula',
+                'group_id' => $groupId,
+                'question_types' => ['multiple_choice', 'true_false', 'image_choice'],
+                'create_scenario' => true,
+            ])
+            ->assertHasNoActionErrors()
+            ->assertSee('Parcial 1 · Capítulo 1 Célula');
+
+        // Verify Chapter 2 text ("nucleótidos exclusivos del capítulo dos") was NOT sent to Gemini (0-token SQL chapter slicing!)
+        Http::assertSent(function ($request): bool {
+            if (! str_contains($request->url(), 'generativelanguage.googleapis.com')) {
+                return false;
+            }
+            $body = $request->body();
+
+            return str_contains($body, 'mitocondria') && ! str_contains($body, 'nucleótidos exclusivos del capítulo dos');
+        });
+
+        $generatedQuestionnaire = DB::table('materials')
+            ->where('kind', 'questions')
+            ->where('title', 'Parcial 1 · Capítulo 1 Célula')
+            ->first();
+        $this->assertNotNull($generatedQuestionnaire);
+        $this->assertStringContainsString('Mitocondria', $generatedQuestionnaire->body);
+        $this->assertStringContainsString('Seleccione la imagen correcta con una X', $generatedQuestionnaire->body);
+        $this->assertStringContainsString('[X] IMG_1', $generatedQuestionnaire->expected);
+
+        $generatedScenario = DB::table('materials')
+            ->where('kind', 'scenario')
+            ->where('title', 'like', 'Escenario · Parcial 1%')
+            ->first();
+        $this->assertNotNull($generatedScenario);
+
+        // 3. Generated questionnaire + scenario work seamlessly to create an official Evaluation
+        Livewire::test(Workspace::class)
+            ->callAction('createExam', [
+                'group_id' => $groupId,
+                'title' => 'Evaluación Oficial · Capítulo 1',
+                'syllabus' => 'La célula y membrana plasmática',
+                'scenario' => $generatedScenario->body,
+                'questions' => $generatedQuestionnaire->body,
+                'expected' => $generatedQuestionnaire->expected,
+                'document' => $generatedQuestionnaire->document,
+                'rubric' => 'Precisión conceptual 100 puntos.',
+            ])
+            ->assertHasNoActionErrors();
+
+        $this->assertDatabaseHas('exams', ['title' => 'Evaluación Oficial · Capítulo 1', 'group_id' => $groupId]);
+
+        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 4 Gemini nodes = 5 logs)
+        $this->assertDatabaseCount('api_consumptions', 5);
+        $this->assertDatabaseHas('api_consumptions', [
+            'provider' => 'llamaparse',
+            'group_id' => $groupId,
+            'credits_used' => 9, // 3 valid pages * 3 credits (cost_effective)
+        ]);
+        $this->assertDatabaseHas('api_consumptions', [
+            'provider' => 'gemini',
+            'group_id' => $groupId,
+            'user_id' => $teacher->id,
+            'total_tokens' => 790,
+        ]);
+
+        // Ensure raw base64 bytes were sanitized in the stored request log
+        $visualLog = DB::table('api_consumptions')->where('total_tokens', 790)->sole();
+        $this->assertStringContainsString('base64 imagen omitida en log', (string) $visualLog->request_payload);
+
+        Livewire::actingAs($teacher)
+            ->test(ApiConsumptions::class)
+            ->assertSee('Tokens totales')
+            ->assertSee('Consumo individual por usuario y grupo')
+            ->assertSee($teacher->name)
+            ->assertSee('Biología Semestre 1')
+            ->assertSee('Nodo grafo:');
+
+        Filament::setCurrentPanel(Filament::getPanel('representative'));
+        Livewire::actingAs($rep)
+            ->test(ApiConsumptions::class)
+            ->assertSee($teacher->name)
+            ->assertSee('Créditos LlamaParse');
+
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::actingAs($outsider)
+            ->test(ApiConsumptions::class)
+            ->assertDontSee($teacher->name)
+            ->assertDontSee('Biología Semestre 1');
+    }
+
+    public function test_portal_delegates_to_python_langgraph_service_and_records_langsmith_run_id(): void
+    {
+        config([
+            'exam.agents_url' => 'http://agents.internal:8000',
+            'exam.internal_token' => 'shared-internal-token',
+            'exam.gemini_model' => 'gemini-2.5-flash',
+        ]);
+
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant, 'teacher');
+        $groupId = (int) DB::table('groups')->insertGetId([
+            'institution_id' => $tenant,
+            'name' => 'Física I',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $teacher->syncInstitutionGroups([$groupId]);
+
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'group_id' => $groupId,
+            'user_id' => $teacher->id,
+            'kind' => 'questions',
+            'title' => 'Libro Termodinámica',
+            'body' => '',
+            'document' => "# Capítulo 1: Energía\nLa primera ley conserva la energía.\n\n# Capítulo 2: Entropía\nLa entropía aumenta.",
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            'agents.internal:8000/graph/questions' => Http::response([
+                'langsmith_run_id' => 'ls-run-12345-uuid',
+                'langsmith_project' => 'educate-ia',
+                'langsmith_tracing' => true,
+                'items' => [[
+                    'type' => 'sequence',
+                    'type_label' => 'Secuencia lógica / Ordenamiento secuencial',
+                    'topic' => 'Primera ley',
+                    'page_ref' => 1,
+                    'compiled_question' => 'Ordena en secuencia lógica: [A] Absorción de calor | [B] Aumento de energía interna | [C] Trabajo efectuado',
+                    'compiled_answer' => 'A → B → C (pág. 1)',
+                    'options' => ['[A]', '[B]', '[C]'],
+                    'image_options' => [],
+                ]],
+                'scenario' => [
+                    'body' => 'Analizas un sistema térmico cerrado en laboratorio.',
+                    'goal' => 'Aplicar la primera ley de la termodinámica.',
+                ],
+                'compiled_body' => 'Ordena en secuencia lógica: [A] Absorción de calor | [B] Aumento de energía interna | [C] Trabajo efectuado',
+                'compiled_expected' => 'A → B → C (pág. 1)',
+                'traces' => [[
+                    'node' => 'sequence',
+                    'status' => 'succeeded',
+                    'count' => 1,
+                    'tokens' => 610,
+                    'langsmith_run_id' => 'ls-run-12345-uuid',
+                ]],
+                'consumption_logs' => [[
+                    'provider' => 'gemini',
+                    'model' => 'gemini-2.5-flash',
+                    'extracted_type' => 'LangGraph · Secuencia lógica / Ordenamiento secuencial',
+                    'request_payload' => ['langsmith_run_id' => 'ls-run-12345-uuid', 'node' => 'node_sequence'],
+                    'response_payload' => ['langsmith_run_id' => 'ls-run-12345-uuid', 'tokens' => ['total' => 610]],
+                    'prompt_tokens' => 490,
+                    'completion_tokens' => 120,
+                    'total_tokens' => 610,
+                    'duration_ms' => 840,
+                    'status' => 'succeeded',
+                ]],
+                'total_tokens' => 610,
+            ]),
+            'agents.internal:8000/graph/topology' => Http::response([
+                'graph_id' => 'educa_question_graph',
+                'nodes' => ['index_slice', 'node_sequence', 'compile_material'],
+                'mermaid' => 'graph TD; index_slice --> node_sequence;',
+                'langsmith_project' => 'educate-ia',
+                'langsmith_tracing' => true,
+            ]),
+        ]);
+
+        $this->actingAs($teacher);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+
+        Livewire::test(Documents::class)
+            ->callAction('generateGraph', [
+                'source_material_id' => $materialId,
+                'questions_per_type' => 1,
+                'title' => 'Parcial Termodinámica LangGraph',
+                'group_id' => $groupId,
+                'question_types' => ['sequence'],
+                'create_scenario' => true,
+            ])
+            ->assertHasNoActionErrors()
+            ->assertSee('Parcial Termodinámica LangGraph');
+
+        $created = DB::table('materials')->where('title', 'Parcial Termodinámica LangGraph')->sole();
+        $this->assertStringContainsString('ls-run-12345-uuid', (string) $created->parse_options);
+
+        $log = DB::table('api_consumptions')->where('total_tokens', 610)->sole();
+        $this->assertSame('LangGraph · Secuencia lógica / Ordenamiento secuencial', $log->extracted_type);
+        $this->assertStringContainsString('ls-run-12345-uuid', (string) $log->request_payload);
+
+        Livewire::actingAs($teacher)
+            ->test(ApiConsumptions::class)
+            ->assertSee('LangGraph · Secuencia lógica')
+            ->mountAction('langgraphTopology')
+            ->assertSee('educa_question_graph');
+    }
+}

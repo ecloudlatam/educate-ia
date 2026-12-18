@@ -1,0 +1,9 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "dependencies": ["./agents"],
+  "graphs": {
+    "educa_question_graph": "./agents/question_graph.py:graph"
+  },
+  "env": "./agents/.env",
+  "python_version": "3.12"
+}

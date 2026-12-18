@@ -1,11 +1,15 @@
 import hmac
 import json
-import re
-from pydantic import BaseModel, Field
 import os
+import re
+import uuid
+from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+import question_graph
 
 app = FastAPI(docs_url=None, redoc_url=None)
 
@@ -21,7 +25,7 @@ async def eleven(path: str, *, params: dict | None = None, payload: dict | None 
     if not key:
         raise HTTPException(503, "Configura ELEVENLABS_API_KEY en el servicio agents")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=40) as client:
             response = await client.request(
                 method or ("POST" if payload is not None else "GET"),
                 f"https://api.elevenlabs.io/v1/{path}",
@@ -202,3 +206,96 @@ async def transcript(conversation_id: str, binding: str):
             "branch": data.get("branch_id"),
             "score": (results.get("nota_sugerida") or {}).get("value"),
             "reason": (results.get("justificacion") or {}).get("value")}
+
+
+class GraphImageInput(BaseModel):
+    id: int
+    page_number: int = 1
+    filename: str
+    mime_type: str = "image/png"
+    data_base64: str
+
+
+class QuestionGraphRequest(BaseModel):
+    source_material_id: int
+    source_title: str
+    institution_id: int | None = None
+    group_id: int | None = None
+    user_id: int | None = None
+    page_start: int = 1
+    page_end: int = 1
+    section_titles: list[str] = Field(default_factory=list)
+    context_excerpt: str
+    images: list[GraphImageInput] = Field(default_factory=list)
+    question_types: list[str] = Field(default_factory=lambda: ["multiple_choice", "open_ended"])
+    questions_per_type: int = Field(default=2, ge=1, le=10)
+    create_scenario: bool = False
+    model_name: str | None = None
+
+
+@app.get("/graph/topology", dependencies=[Depends(authenticate)])
+async def graph_topology() -> dict[str, Any]:
+    drawable = question_graph.graph.get_graph()
+    return {
+        "graph_id": "educa_question_graph",
+        "nodes": list(drawable.nodes.keys()),
+        "mermaid": drawable.draw_mermaid(),
+        "langsmith_project": os.getenv("LANGSMITH_PROJECT", "educate-ia"),
+        "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
+        and bool(os.getenv("LANGSMITH_API_KEY")),
+    }
+
+
+@app.post("/graph/questions", dependencies=[Depends(authenticate)])
+async def run_question_graph(payload: QuestionGraphRequest) -> dict[str, Any]:
+    run_uuid = uuid.uuid4()
+    run_id_str = str(run_uuid)
+
+    initial_state: question_graph.QuestionGraphState = {
+        "source_material_id": payload.source_material_id,
+        "source_title": payload.source_title,
+        "institution_id": payload.institution_id,
+        "group_id": payload.group_id,
+        "user_id": payload.user_id,
+        "page_start": payload.page_start,
+        "page_end": payload.page_end,
+        "section_titles": payload.section_titles,
+        "context_excerpt": payload.context_excerpt,
+        "images": [img.model_dump() for img in payload.images],
+        "question_types": payload.question_types,
+        "questions_per_type": payload.questions_per_type,
+        "create_scenario": payload.create_scenario,
+        "model_name": payload.model_name or os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "langsmith_run_id": run_id_str,
+        "items": [],
+        "traces": [],
+        "consumption_logs": [],
+    }
+
+    run_config = {
+        "run_id": run_uuid,
+        "run_name": f"EducaIA · {payload.source_title} (págs. {payload.page_start}-{payload.page_end})",
+        "tags": ["educate-ia", "question-graph", *payload.question_types],
+        "metadata": {
+            "institution_id": payload.institution_id,
+            "group_id": payload.group_id,
+            "user_id": payload.user_id,
+            "source_material_id": payload.source_material_id,
+            "page_range": f"{payload.page_start}-{payload.page_end}",
+        },
+    }
+
+    final_state = await question_graph.graph.ainvoke(initial_state, config=run_config)
+    return {
+        "langsmith_run_id": run_id_str,
+        "langsmith_project": os.getenv("LANGSMITH_PROJECT", "educate-ia"),
+        "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
+        and bool(os.getenv("LANGSMITH_API_KEY")),
+        "items": final_state.get("items") or [],
+        "scenario": final_state.get("scenario"),
+        "compiled_body": final_state.get("compiled_body") or "",
+        "compiled_expected": final_state.get("compiled_expected") or "",
+        "traces": final_state.get("traces") or [],
+        "consumption_logs": final_state.get("consumption_logs") or [],
+        "total_tokens": int(final_state.get("total_tokens") or 0),
+    }
