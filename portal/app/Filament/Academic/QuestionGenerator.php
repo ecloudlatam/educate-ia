@@ -18,8 +18,6 @@ class QuestionGenerator extends MaterialPage
 
     protected const MODE = 'generator';
 
-    protected const LABEL = 'Crear cuestionario manual';
-
     protected const FIELD = 'Preguntas, una por línea';
 
     public static function getRoutePath(): string

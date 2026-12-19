@@ -79,17 +79,14 @@ class TeacherController extends Controller
         $data = $request->validate([
             'title' => 'required|string|max:150',
             'syllabus' => 'required|string|max:4000',
-            'questions' => 'required|string|max:12000',
+            'questions_template' => 'required|integer',
             'rubric' => 'required|string|max:12000',
         ]);
-        $questions = preg_split('/\R/u', $data['questions'], -1, PREG_SPLIT_NO_EMPTY);
-        $questions = array_values(array_filter(array_map('trim', $questions), fn ($question) => $question !== ''));
-        if (! $questions || count($questions) > 30 || collect($questions)->contains(fn ($question) => mb_strlen($question) > 500)) {
-            return back()->withInput()->withErrors(['questions' => 'Ingresa entre 1 y 30 preguntas de máximo 500 caracteres, una por línea.']);
-        }
+        $content = (new Practices($request->user()))->callContent((int) $data['questions_template']);
+        unset($data['questions_template']);
         DB::table('exams')->insert([
             ...$data,
-            'questions' => json_encode($questions, JSON_THROW_ON_ERROR),
+            ...$content,
             'institution_id' => $tenant,
             'user_id' => $request->user()->id,
             'group_id' => (new Practices($request->user()))->resolveGroupId($request->input('group_id')),
@@ -381,7 +378,8 @@ class TeacherController extends Controller
             ->join('users', 'materials.user_id', '=', 'users.id')
             ->leftJoin('groups', 'materials.group_id', '=', 'groups.id')
             ->where('materials.id', $material)
-            ->where('materials.kind', 'questions');
+            ->where('materials.kind', 'questions')
+            ->where('materials.usage_mode', 'physical_exam');
         Practices::applyScope($query, $request->user(), 'materials');
 
         $record = $query->first([
@@ -435,7 +433,8 @@ class TeacherController extends Controller
             ->join('users', 'materials.user_id', '=', 'users.id')
             ->leftJoin('groups', 'materials.group_id', '=', 'groups.id')
             ->where('materials.id', $material)
-            ->where('materials.kind', 'questions');
+            ->where('materials.kind', 'questions')
+            ->where('materials.usage_mode', 'physical_exam');
         Practices::applyScope($query, $request->user(), 'materials');
 
         $record = $query->first([

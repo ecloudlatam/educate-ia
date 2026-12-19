@@ -11,12 +11,9 @@ use App\Models\Group;
 use App\Models\Institution;
 use App\Models\User;
 use App\Services\AccountInvitations;
-use App\Services\BookIndexer;
 use App\Services\ModulePermissions;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
-use App\Services\Questionnaire;
-use App\Services\TeachingExamples;
 use Carbon\Carbon;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -24,7 +21,6 @@ use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
-use Filament\Forms\Get;
 use Filament\Forms\Set;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -765,66 +761,48 @@ class Workspace extends Page implements HasTable
             return [];
         }
 
-        $help = [
-            'questions' => 'Una pregunta por línea, sin respuestas. ElevenLabs las leerá en este orden. Hay 60 segundos para responder cada una.',
-            'rubric' => 'Indica cómo calificar las respuestas sobre 100 con base en el conocimiento del libro. Solo se muestra a quien revisa la evaluación.',
-        ];
         $fields = [
-            TeachingExamples::selector('exam'),
-            TextInput::make('title')->label('Título de la evaluación')->helperText('Aparece al abrir el enlace público y en el historial. Incluye materia y tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
-            Textarea::make('syllabus')->label('Temario')->helperText('Enumera los contenidos del libro que se evaluarán.')->placeholder('Ecuación contable, partida doble, libro diario y balance general.')->required()->maxLength(4000),
-        ];
-        foreach (['questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
-            $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->helperText('Opcional. Copia el contenido guardado al campo siguiente. Puedes adaptarlo sin cambiar el original.')->searchable()
-                ->options(fn () => $this->library()->materials($key)->whereNull('parse_job')->where('body', '!=', '')->pluck('title', 'id'))
-                ->dehydrated(false)->live()->afterStateUpdated(function (Set $set, $state) use ($key) {
-                    $source = $state ? $this->library()->materials($key)->whereNull('parse_job')->where('id', $state)->firstOrFail() : null;
-                    $set($key, $source?->body ?? '');
-                    if ($key === 'questions') {
-                        $set('expected', $source?->expected);
-                        $set('document', $source?->document ? mb_substr((string) $source->document, 0, 32000) : null);
-                        $set('book_section_ids', []);
+            Select::make('questions_template')->label('Cuestionario virtual para la llamada')
+                ->helperText('Elige un cuestionario creado en el Generador de preguntas. La persona escuchará solo las preguntas.')
+                ->options(fn () => $this->library()->virtualQuestionnaires()->pluck('title', 'id'))
+                ->searchable()->required()->live()
+                ->afterStateUpdated(function (Set $set, \Filament\Forms\Get $get, $state): void {
+                    $source = $state ? $this->library()->virtualQuestionnaires()->where('id', $state)->firstOrFail() : null;
+                    if (blank($get('title'))) {
+                        $set('title', $source?->title);
                     }
-                });
-            if ($key === 'questions') {
-                $fields[] = Select::make('book_section_ids')
-                    ->label('Capítulos del libro para el conocimiento del agente (opcional)')
-                    ->multiple()
-                    ->searchable()
-                    ->dehydrated(false)
-                    ->options(function (Get $get): array {
-                        $templateId = (int) ($get('questions_template') ?: 0);
-                        if ($templateId <= 0) {
-                            return [];
-                        }
+                    $set('questions', $source?->body);
+                    $set('expected', $source?->expected);
+                }),
+            TextInput::make('title')->label('Título de la evaluación')->required()->maxLength(150),
+            Textarea::make('syllabus')->label('Temario')->required()->maxLength(4000),
+            Textarea::make('questions')->label('Preguntas de la llamada')->disabled()->rows(5),
+            Textarea::make('expected')->label('Respuestas esperadas para la revisión')->disabled()->rows(5),
+            Select::make('rubric_template')->label('Rúbrica de la biblioteca')->searchable()
+                ->options(fn () => $this->library()->materials('rubric')->pluck('title', 'id'))
+                ->dehydrated(false)->live()->afterStateUpdated(fn (Set $set, $state) => $set('rubric',
+                    $state ? $this->library()->materials('rubric')->where('id', $state)->firstOrFail()->body : '')),
+            Textarea::make('rubric')->label('Rúbrica')->required()->rows(3)->maxLength(16000),
+        ];
 
-                        return app(BookIndexer::class)->sectionOptions($templateId);
-                    })
-                    ->visible(fn (Get $get): bool => filled($get('questions_template')) && app(BookIndexer::class)->sectionOptions((int) $get('questions_template')) !== [])
-                    ->live()
-                    ->afterStateUpdated(function (Set $set, Get $get, $state): void {
-                        $templateId = (int) ($get('questions_template') ?: 0);
-                        if ($templateId <= 0 || empty($state)) {
-                            return;
-                        }
-                        $slice = app(BookIndexer::class)->slice($templateId, array_map('intval', (array) $state));
-                        $set('document', mb_substr($slice['text'], 0, 32000));
-                    })
-                    ->helperText('Recorta solo los capítulos evaluados para el RAG de ElevenLabs sin cargar todo el libro.');
+        return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->fillForm(function (array $arguments): array {
+            if (empty($arguments['questionnaire'])) {
+                return [];
             }
-            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength(16000);
-            if ($key === 'questions') {
-                $fields[] = Textarea::make('expected')->label('Respuestas esperadas para la revisión')->rows(5)->maxLength(30000)->helperText('Una solución por línea en el mismo orden que las preguntas. Usa un guion si no se especifica. Si cambias el orden, ajusta también las soluciones.');
-                $fields[] = Textarea::make('document')->label('Conocimiento del agente')->rows(5)->helperText('El texto se enviará a ElevenLabs al preparar la llamada. Retira información privada y soluciones. Si se deja vacío se usará el temario.');
-            }
-        }
+            $source = $this->library()->virtualQuestionnaires()->where('id', (int) $arguments['questionnaire'])->first();
+            abort_unless($source, 404);
 
-        return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->action(function (array $data) {
+            return [
+                'title' => $source->title,
+                'questions_template' => $source->id,
+                'questions' => $source->body,
+                'expected' => $source->expected,
+            ];
+        })->action(function (array $data) {
             $library = $this->library();
             $groupId = $library->resolveGroupId(null);
-            unset($data['group_id'], $data['scenario']);
-            Questionnaire::checkExpected($data['questions'], $data['expected'] ?? null);
-            $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
+            $data = [...$data, ...$library->callContent((int) $data['questions_template'])];
+            unset($data['questions_template']);
             DB::table('exams')->insert([...$data, 'group_id' => $groupId, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
             $this->examsVersion++;
             $this->dispatch('exams-updated');

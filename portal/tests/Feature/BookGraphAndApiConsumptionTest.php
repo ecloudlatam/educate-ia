@@ -262,19 +262,12 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
         $this->assertStringStartsWith('PK', $docxResp->getContent());
 
-        // 3. Generated questionnaire works seamlessly to create an official Evaluation (without scenarios!)
-        Livewire::test(Workspace::class)
-            ->callAction('createExam', [
-                'title' => 'Evaluación Oficial · Capítulo 1',
-                'syllabus' => 'La célula y membrana plasmática',
-                'questions' => $generatedQuestionnaire->body,
-                'expected' => $generatedQuestionnaire->expected,
-                'document' => $generatedQuestionnaire->document,
-                'rubric' => 'Precisión conceptual 100 puntos.',
-            ])
-            ->assertHasNoActionErrors();
-
-        $this->assertDatabaseHas('exams', ['title' => 'Evaluación Oficial · Capítulo 1', 'group_id' => $groupId]);
+        Livewire::test(Workspace::class)->call('mountAction', 'createExam', ['questionnaire' => $generatedQuestionnaire->id])->assertNotFound();
+        $this->post(route('exams.store'), [
+            'title' => 'Físico', 'syllabus' => 'Unidad 1', 'rubric' => '100 puntos',
+            'questions_template' => $generatedQuestionnaire->id,
+        ])->assertNotFound();
+        $this->assertDatabaseCount('exams', 0);
 
         // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 1 Exam Planner + 2 Gemini nodes = 4 logs)
         $this->assertDatabaseCount('api_consumptions', 4);
@@ -355,23 +348,23 @@ class BookGraphAndApiConsumptionTest extends TestCase
                 'langsmith_project' => 'educate-ia',
                 'langsmith_tracing' => true,
                 'items' => [[
-                    'type' => 'sequence',
-                    'type_label' => 'Secuencia lógica / Ordenamiento secuencial',
+                    'type' => 'open_ended',
+                    'type_label' => 'Preguntas abiertas',
                     'topic' => 'Primera ley',
                     'page_ref' => 1,
-                    'compiled_question' => 'Ordena en secuencia lógica: [A] Absorción de calor | [B] Aumento de energía interna | [C] Trabajo efectuado',
-                    'compiled_answer' => 'A → B → C (pág. 1)',
-                    'options' => ['[A]', '[B]', '[C]'],
+                    'compiled_question' => '¿Qué establece la primera ley?',
+                    'compiled_answer' => 'La energía se conserva.',
+                    'options' => [],
                     'image_options' => [],
                 ]],
                 'scenario' => [
                     'body' => 'Analizas un sistema térmico cerrado en laboratorio.',
                     'goal' => 'Aplicar la primera ley de la termodinámica.',
                 ],
-                'compiled_body' => 'Ordena en secuencia lógica: [A] Absorción de calor | [B] Aumento de energía interna | [C] Trabajo efectuado',
-                'compiled_expected' => 'A → B → C (pág. 1)',
+                'compiled_body' => '¿Qué establece la primera ley?',
+                'compiled_expected' => 'La energía se conserva.',
                 'traces' => [[
-                    'node' => 'sequence',
+                    'node' => 'open_ended',
                     'status' => 'succeeded',
                     'count' => 1,
                     'tokens' => 610,
@@ -380,8 +373,8 @@ class BookGraphAndApiConsumptionTest extends TestCase
                 'consumption_logs' => [[
                     'provider' => 'gemini',
                     'model' => 'gemini-2.5-flash',
-                    'extracted_type' => 'LangGraph · Secuencia lógica / Ordenamiento secuencial',
-                    'request_payload' => ['langsmith_run_id' => 'ls-run-12345-uuid', 'node' => 'node_sequence'],
+                    'extracted_type' => 'LangGraph · Preguntas abiertas',
+                    'request_payload' => ['langsmith_run_id' => 'ls-run-12345-uuid', 'node' => 'node_open_ended'],
                     'response_payload' => ['langsmith_run_id' => 'ls-run-12345-uuid', 'tokens' => ['total' => 610]],
                     'prompt_tokens' => 490,
                     'completion_tokens' => 120,
@@ -393,8 +386,8 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ]),
             'agents.internal:8000/graph/topology' => Http::response([
                 'graph_id' => 'educa_question_graph',
-                'nodes' => ['index_slice', 'node_sequence', 'compile_material'],
-                'mermaid' => 'graph TD; index_slice --> node_sequence;',
+                'nodes' => ['index_slice', 'node_open_ended', 'compile_material'],
+                'mermaid' => 'graph TD; index_slice --> node_open_ended;',
                 'langsmith_project' => 'educate-ia',
                 'langsmith_tracing' => true,
             ]),
@@ -408,12 +401,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
                 'usage_mode' => 'virtual_exam',
                 'source_material_id' => $materialId,
                 'title' => 'Parcial Termodinámica LangGraph',
-                'qty_multiple_choice' => 0,
-                'qty_true_false' => 0,
-                'qty_open_ended' => 0,
-                'qty_fill_blank' => 0,
-                'qty_matching' => 0,
-                'qty_sequence' => 1,
+                'oral_count' => 1,
             ])
             ->assertHasNoActionErrors()
             ->assertSee('Parcial Termodinámica LangGraph');
@@ -421,13 +409,26 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $created = DB::table('materials')->where('title', 'Parcial Termodinámica LangGraph')->sole();
         $this->assertStringContainsString('ls-run-12345-uuid', (string) $created->parse_options);
 
+        foreach (['pdf', 'docx'] as $format) {
+            $this->get(route('library.questionnaire.'.$format, $created->id))->assertNotFound();
+        }
+        Livewire::test(Workspace::class)->mountAction('createExam', ['questionnaire' => $created->id])
+            ->assertSet('mountedActionsData.0.questions', '¿Qué establece la primera ley?')
+            ->assertSet('mountedActionsData.0.expected', 'La energía se conserva.')
+            ->set('mountedActionsData.0.syllabus', 'Termodinámica')
+            ->set('mountedActionsData.0.rubric', 'Precisión conceptual 100 puntos.')
+            ->callMountedAction()->assertHasNoActionErrors();
+        $this->assertDatabaseHas('exams', ['title' => $created->title, 'expected' => 'La energía se conserva.']);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/graph/questions')
+            && $request['questions_by_type'] === ['open_ended' => 1]);
+
         $log = DB::table('api_consumptions')->where('total_tokens', 610)->sole();
-        $this->assertSame('LangGraph · Secuencia lógica / Ordenamiento secuencial', $log->extracted_type);
+        $this->assertSame('LangGraph · Preguntas abiertas', $log->extracted_type);
         $this->assertStringContainsString('ls-run-12345-uuid', (string) $log->request_payload);
 
         Livewire::actingAs($teacher)
             ->test(ApiConsumptions::class)
-            ->assertSee('LangGraph · Secuencia lógica')
+            ->assertSee('LangGraph · Preguntas abiertas')
             ->mountAction('langgraphTopology')
             ->assertSee('educa_question_graph');
     }

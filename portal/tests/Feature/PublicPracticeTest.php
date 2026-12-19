@@ -107,7 +107,8 @@ class PublicPracticeTest extends TestCase
         $id = $this->exam($teacher);
         $this->actingAs($teacher)->get('/docente')->assertOk()->assertDontSee('Registrar estudiante')->assertSee('Biología');
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
-        Livewire::test(\App\Filament\Academic\QuestionGenerator::class)->callAction('create', ['title' => 'Cuestionario ADN', 'usage_mode' => 'virtual_exam', 'body' => '¿Qué es ADN?'])->assertHasNoActionErrors()->assertSee('Cuestionario ADN');
+        $virtualId = DB::table('materials')->insertGetId(['institution_id' => $tenant, 'user_id' => $teacher->id, 'kind' => 'questions', 'expected' => 'Ácido desoxirribonucleico', 'title' => 'Cuestionario ADN', 'usage_mode' => 'virtual_exam', 'body' => '¿Qué es ADN?']);
+        Livewire::test(\App\Filament\Academic\QuestionGenerator::class)->assertActionDoesNotExist('create')->assertSee('Cuestionario ADN');
         Livewire::test(Workspace::class)->callAction('publish', ['hours' => 24], ['id' => $id])->assertRedirect();
         $this->actingAs($peer)->get('/docente/links')->assertOk()->assertDontSee('Biología');
         $this->get('/docente/generador-preguntas')->assertOk()->assertDontSee('Cuestionario ADN');
@@ -119,7 +120,7 @@ class PublicPracticeTest extends TestCase
         $this->get('/representante/generador-preguntas')->assertOk()->assertSee('Cuestionario ADN');
         Filament::setCurrentPanel(Filament::getPanel('representative'));
         Livewire::test(Rubrics::class)->callAction('create', ['title' => 'Material', 'body' => 'Contenido'])->assertHasNoActionErrors();
-        Livewire::test(Evaluations::class)->callAction('createExam', ['title' => 'Examen 2', 'syllabus' => 'Temario', 'questions' => "Uno\nDos", 'rubric' => 'Puntaje'])->assertHasNoActionErrors()->assertSee('Examen 2');
+        Livewire::test(Evaluations::class)->callAction('createExam', ['title' => 'Examen 2', 'syllabus' => 'Temario', 'questions_template' => $virtualId, 'rubric' => 'Puntaje'])->assertHasNoActionErrors()->assertSee('Examen 2');
         $this->assertDatabaseHas('exams', ['user_id' => $rep->id, 'title' => 'Examen 2']);
         Livewire::test(Links::class)->callAction('revoke', [], ['id' => DB::table('practice_links')->sole()->id])->assertSee('Revocado');
     }
@@ -367,8 +368,14 @@ class PublicPracticeTest extends TestCase
 
         $this->actingAs($teacherA);
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        $virtualId = DB::table('materials')->insertGetId([
+            'institution_id' => $teacherA->institution_id, 'group_id' => $accountingGroupId, 'user_id' => $teacherA->id,
+            'kind' => 'questions', 'usage_mode' => 'virtual_exam', 'title' => $tpl['title'],
+            'body' => $tpl['questions'], 'expected' => $tpl['expected'], 'document' => $tpl['document'],
+        ]);
         Livewire::test(Workspace::class)
             ->callAction('createExam', [
+                'questions_template' => $virtualId,
                 'title' => $tpl['title'],
                 'syllabus' => $tpl['syllabus'],
                 'questions' => $tpl['questions'],
@@ -471,6 +478,7 @@ class PublicPracticeTest extends TestCase
             'group_id' => $accountingGroupId,
             'user_id' => $teacherA->id,
             'kind' => 'questions',
+            'usage_mode' => 'physical_exam',
             'title' => 'Lenguaje · Parcial 1',
             'body' => implode("\n", [
                 'Relacione cada sección del libro con su definición: 1. Evaluación diagnóstica, 2. Apertura de unidad. Opciones: a) Presenta la ruta de aprendizaje, b) Batería de preguntas previas',

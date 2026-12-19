@@ -109,6 +109,33 @@ class Practices
         return $this->owned('materials')->where('kind', $kind);
     }
 
+    public function virtualQuestionnaires()
+    {
+        return $this->materials('questions')->where('usage_mode', 'virtual_exam')
+            ->whereNull('parse_job')->where('body', '!=', '')->where('expected', '!=', '');
+    }
+
+    public function callContent(int $id): array
+    {
+        $source = $this->virtualQuestionnaires()->where('id', $id)->first();
+        abort_unless($source, 404);
+        $questions = Questionnaire::validate($source->body);
+        $answers = array_map('trim', preg_split('/\R/u', trim($source->expected)));
+        $items = json_decode($source->details ?? '{}', true)['graph_items'] ?? [];
+        if (count($questions) !== count($answers) || array_intersect(['', '-'], $answers)
+            || collect($items)->contains(fn ($item) => ($item['type'] ?? null) !== 'open_ended')) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'mountedActionsData.0.questions_template' => 'Genera un cuestionario virtual con una respuesta esperada por cada pregunta abierta.',
+            ]);
+        }
+
+        return [
+            'questions' => json_encode($questions, JSON_THROW_ON_ERROR),
+            'expected' => implode("\n", $answers),
+            'document' => mb_substr((string) $source->document, 0, 32000),
+        ];
+    }
+
     public function exams()
     {
         return $this->owned('exams');

@@ -539,7 +539,7 @@ def _type_instructions(qtype: str, count: int = 2) -> str:
         "open_ended": (
             "Genera preguntas ABIERTAS analíticas, explicativas o de aplicación práctica que el estudiante pueda responder "
             "en 60 segundos demostrando comprensión real (por qué, cómo se relaciona o cómo se aplica un concepto), "
-            "junto con el criterio de respuesta esperada en `compiled_answer`."
+            "sin opciones ni verdadero/falso. En `compiled_answer` escribe una respuesta modelo concreta que diría el estudiante, no una rúbrica."
         ),
         "true_false": (
             "Genera afirmaciones conceptuales de VERDADERO O FALSO donde el participante indique si es Verdadero o Falso "

@@ -55,9 +55,11 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return $this->library()->materials(static::KIND);
     }
 
-    protected function getViewData(): array
+    private function sourceDocuments()
     {
-        return ['documents' => static::MODE === 'documents' || static::MODE === 'generator'];
+        return $this->records()->whereNull('parse_job')
+            ->where(fn ($query) => $query->where('usage_mode', 'source_document')
+                ->orWhere(fn ($legacy) => $legacy->whereNull('usage_mode')->whereNotNull('document')));
     }
 
     private function tableQuery(): Builder
@@ -135,7 +137,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->badge()
                 ->state(fn (Material $record): string => $record->usage_mode === 'physical_exam'
                     ? 'Físico (PDF / Word)'
-                    : 'Virtual (Oral IA)')
+                    : ($record->usage_mode === 'virtual_exam' ? 'Virtual (llamada)' : 'Sin modalidad'))
                 ->color(fn (Material $record): string => $record->usage_mode === 'physical_exam' ? 'warning' : 'primary');
         }
 
@@ -206,7 +208,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->description($isDocumentsOnly
                 ? 'Sube aquí tus PDFs, DOCX o TXT para extraer e indexar capítulos. Luego usa «Generador de preguntas» para armar pruebas físicas o virtuales.'
                 : ($isGenerator
-                    ? 'Genera pruebas físicas imprimibles (PDF / Word .docx) o bancos de preguntas para evaluaciones orales virtuales desde tus documentos indexados.'
+                    ? 'Elige un documento y genera un cuestionario para imprimir o para evaluar por llamada.'
                     : 'Define los criterios y puntajes sobre 100 para calificar las respuestas basadas en el conocimiento del libro.'))
             ->query(fn (): Builder => $this->tableQuery())
             ->defaultSort('materials.id', 'desc')
@@ -226,33 +228,48 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->modalCancelActionLabel('Cerrar')
                     ->modalContent(fn (Material $record) => $this->renderMaterialModal($record, $isDocumentsOnly || $isGenerator)),
 
-                Tables\Actions\Action::make('pdfExam')
-                    ->label('PDF Examen')
-                    ->icon('heroicon-o-arrow-down-tray')
-                    ->color('primary')
-                    ->visible(fn (Material $record) => $isGenerator && empty($record->parse_job) && filled(trim((string) $record->body)))
-                    ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id])),
+                Tables\Actions\Action::make('createEvaluation')
+                    ->label('Crear evaluación')
+                    ->icon('heroicon-o-microphone')
+                    ->visible(fn (Material $record) => $isGenerator && $record->usage_mode === 'virtual_exam'
+                        && blank($record->parse_job) && filled($record->body)
+                        && auth()->user()->can('exams.manage') && auth()->user()->can(ModulePermissions::EVALUATIONS))
+                    ->url(function (Material $record): string {
+                        $page = auth()->user()->role === 'representative'
+                            ? \App\Filament\Academic\Evaluations::class : Workspace::class;
 
-                Tables\Actions\Action::make('pdfKey')
-                    ->label('PDF Clave')
-                    ->icon('heroicon-o-document-check')
-                    ->color('gray')
-                    ->visible(fn (Material $record) => $isGenerator && empty($record->parse_job) && filled(trim((string) $record->body)))
-                    ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id, 'answers' => 1])),
+                        return $page::getUrl(['action' => 'createExam', 'actionArguments' => ['questionnaire' => $record->id]]);
+                    }),
 
-                Tables\Actions\Action::make('docxExam')
-                    ->label('Word (.docx)')
-                    ->icon('heroicon-o-document-text')
-                    ->color('info')
-                    ->visible(fn (Material $record) => $isGenerator && empty($record->parse_job) && filled(trim((string) $record->body)))
-                    ->url(fn (Material $record) => route('library.questionnaire.docx', ['material' => $record->id])),
+                Tables\Actions\ActionGroup::make([
+                    Tables\Actions\Action::make('pdfExam')
+                        ->label('PDF Examen')
+                        ->icon('heroicon-o-arrow-down-tray')
+                        ->color('primary')
+                        ->visible(fn (Material $record) => $isGenerator && $record->usage_mode === 'physical_exam' && empty($record->parse_job) && filled(trim((string) $record->body)))
+                        ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id])),
 
-                Tables\Actions\Action::make('docxKey')
-                    ->label('Word Clave')
-                    ->icon('heroicon-o-clipboard-document-list')
-                    ->color('gray')
-                    ->visible(fn (Material $record) => $isGenerator && empty($record->parse_job) && filled(trim((string) $record->body)))
-                    ->url(fn (Material $record) => route('library.questionnaire.docx', ['material' => $record->id, 'answers' => 1])),
+                    Tables\Actions\Action::make('pdfKey')
+                        ->label('PDF Clave')
+                        ->icon('heroicon-o-document-check')
+                        ->color('gray')
+                        ->visible(fn (Material $record) => $isGenerator && $record->usage_mode === 'physical_exam' && empty($record->parse_job) && filled(trim((string) $record->body)))
+                        ->url(fn (Material $record) => route('library.questionnaire.pdf', ['material' => $record->id, 'answers' => 1])),
+
+                    Tables\Actions\Action::make('docxExam')
+                        ->label('Word (.docx)')
+                        ->icon('heroicon-o-document-text')
+                        ->color('info')
+                        ->visible(fn (Material $record) => $isGenerator && $record->usage_mode === 'physical_exam' && empty($record->parse_job) && filled(trim((string) $record->body)))
+                        ->url(fn (Material $record) => route('library.questionnaire.docx', ['material' => $record->id])),
+
+                    Tables\Actions\Action::make('docxKey')
+                        ->label('Word Clave')
+                        ->icon('heroicon-o-clipboard-document-list')
+                        ->color('gray')
+                        ->visible(fn (Material $record) => $isGenerator && $record->usage_mode === 'physical_exam' && empty($record->parse_job) && filled(trim((string) $record->body)))
+                        ->url(fn (Material $record) => route('library.questionnaire.docx', ['material' => $record->id, 'answers' => 1])),
+                ])->label('Descargar')->icon('heroicon-o-arrow-down-tray')->link(),
 
                 Tables\Actions\Action::make('refresh')
                     ->label('Consultar extracción')
@@ -277,7 +294,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 Tables\Actions\Action::make('edit')
                     ->label('Editar')
                     ->icon('heroicon-o-pencil-square')
-                    ->visible(fn () => ! $isDocumentsOnly)
+                    ->visible(fn () => ! $isDocumentsOnly && ! $isGenerator)
                     ->form($this->fields())
                     ->fillForm(fn (Material $record) => [
                         'usage_mode' => $record->usage_mode ?: 'virtual_exam',
@@ -410,32 +427,33 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         if (static::MODE === 'generator') {
             return [
                 Action::make('generateGraph')
-                    ->label('Generar preguntas con IA')
+                    ->label('Generar con IA')
                     ->icon('heroicon-o-sparkles')
                     ->color('primary')
                     ->modalWidth('3xl')
-                    ->modalHeading('Generador de preguntas (Examen físico PDF/Word o Virtual Oral)')
-                    ->modalDescription('Elige un documento indexado, define si el examen será físico imprimible o virtual oral y especifica cuántas preguntas deseas de cada tipo (máx. 30 en total).')
-                    ->modalSubmitActionLabel('Generar preguntas')
+                    ->modalHeading('Generar cuestionario con IA')
+                    ->modalDescription('Elige la modalidad y el contenido del documento. Los cuestionarios físicos se descargan. Solo los virtuales se usan en llamadas.')
+                    ->modalSubmitActionLabel('Generar con IA')
                     ->form([
                         Select::make('usage_mode')
                             ->label('Destino del cuestionario')
                             ->options([
-                                'physical_exam' => 'Examen físico / presencial (descargar PDF y Word .docx)',
-                                'virtual_exam' => 'Evaluación virtual / oral con IA (para simulador de voz)',
+                                'physical_exam' => 'Físico · PDF o Word',
+                                'virtual_exam' => 'Virtual · Evaluación oral por llamada',
                             ])
                             ->default('physical_exam')
+                            ->live()
                             ->required(),
 
                         Select::make('source_material_id')
-                            ->label('Documento / libro fuente (de la sección Documentos)')
-                            ->options(fn () => $this->records()
-                                ->whereNull('parse_job')
-                                ->where(function ($q): void {
-                                    $q->where('usage_mode', 'source_document')
-                                        ->orWhere('page_count', '>', 0)
-                                        ->orWhereNotNull('document');
-                                })
+                            ->label('Documento fuente')
+                            ->helperText('La IA usará todo el documento salvo que elijas capítulos o un rango de páginas.')
+                            ->afterStateUpdated(function (\Filament\Forms\Set $set): void {
+                                $set('section_ids', []);
+                                $set('page_start', null);
+                                $set('page_end', null);
+                            })
+                            ->options(fn () => $this->sourceDocuments()
                                 ->orderByDesc('id')
                                 ->pluck('title', 'id')
                                 ->all())
@@ -444,7 +462,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             ->live(),
 
                         Select::make('section_ids')
-                            ->label('Capítulos / secciones del índice (PageIndex · 0 tokens)')
+                            ->label('Capítulos o secciones (opcional)')
                             ->multiple()
                             ->searchable()
                             ->placeholder('Todo el documento o usar rango manual de páginas debajo')
@@ -468,11 +486,18 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
                         TextInput::make('title')
                             ->label('Nombre del examen o cuestionario')
-                            ->placeholder('Ej. Parcial 1 · Unidad 1 (Físico)')
+                            ->placeholder('Ej. Parcial 1 · Unidad 1')
                             ->required()
                             ->maxLength(150),
 
-                        Section::make('Cantidad exacta por tipo de pregunta (0 = no incluir · máximo 30 en total)')
+                        TextInput::make('oral_count')
+                            ->label('Cantidad de preguntas para la llamada')
+                            ->helperText('La IA generará una pregunta abierta y una respuesta esperada por turno. La persona tendrá 60 segundos para responder en voz alta.')
+                            ->visible(fn (Get $get) => $get('usage_mode') === 'virtual_exam')
+                            ->integer()->required()->minValue(1)->maxValue(15)->default(5),
+
+                        Section::make('Cantidad por formato físico (0 = no incluir · máximo 30 en total)')
+                            ->visible(fn (Get $get) => $get('usage_mode') === 'physical_exam')
                             ->schema([
                                 Grid::make(2)->schema([
                                     TextInput::make('qty_multiple_choice')
@@ -488,7 +513,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                                         ->maxValue(15)
                                         ->default(3),
                                     TextInput::make('qty_open_ended')
-                                        ->label('Preguntas abiertas')
+                                        ->label('Preguntas abiertas con respuesta esperada')
                                         ->integer()
                                         ->minValue(0)
                                         ->maxValue(15)
@@ -518,7 +543,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         abort_unless(static::MODE === 'generator', 403);
                         $library = $this->library();
                         $sourceId = (int) $data['source_material_id'];
-                        abort_unless($this->records()->where('materials.id', $sourceId)->exists(), 404);
+                        abort_unless($this->sourceDocuments()->where('materials.id', $sourceId)->exists(), 404);
                         $groupId = $library->resolveGroupId(null);
 
                         $questionsByType = [];
@@ -529,14 +554,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             }
                         }
 
-                        // Compatibilidad si llegan question_types + questions_per_type directamente desde pruebas
-                        if ($questionsByType === [] && ! empty($data['question_types'])) {
-                            $fallbackQty = max(1, (int) ($data['questions_per_type'] ?? 2));
-                            foreach ((array) $data['question_types'] as $t) {
-                                if (isset(QuestionGraph::QUESTION_TYPES[$t])) {
-                                    $questionsByType[$t] = $fallbackQty;
-                                }
-                            }
+                        if ($data['usage_mode'] === 'virtual_exam') {
+                            $questionsByType = ['open_ended' => (int) $data['oral_count']];
                         }
 
                         if ($questionsByType === []) {
@@ -588,17 +607,12 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         Notification::make()
                             ->success()
                             ->title("Generadas {$summary['questions_count']} preguntas ({$summary['total_tokens']} tokens).")
-                            ->body('Ya puedes descargarlo en PDF / Word (.docx) o usarlo en Evaluaciones.'.$traceNote)
+                            ->body(($data['usage_mode'] === 'virtual_exam'
+                                ? 'Usa «Crear evaluación» para preparar la llamada.'
+                                : 'Descarga el examen y su clave en PDF o Word.').$traceNote)
                             ->send();
                     }),
 
-                Action::make('create')
-                    ->label(static::LABEL)
-                    ->icon('heroicon-o-plus')
-                    ->color('gray')
-                    ->modalSubmitActionLabel('Guardar')
-                    ->form([TeachingExamples::selector(static::KIND), ...$this->fields()])
-                    ->action(fn (array $data) => $this->saveMaterial($this->prepare($data))),
             ];
         }
 
@@ -621,17 +635,6 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         $fields = [
             TextInput::make('title')->label('Nombre '.$noun)->helperText('Incluye la materia y el tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
         ];
-
-        if (static::MODE === 'generator') {
-            $fields[] = Select::make('usage_mode')
-                ->label('Modalidad')
-                ->options([
-                    'physical_exam' => 'Examen físico / presencial (PDF y Word .docx)',
-                    'virtual_exam' => 'Evaluación virtual / oral con IA',
-                ])
-                ->default('virtual_exam')
-                ->required();
-        }
 
         $fields[] = Textarea::make('body')->label(static::FIELD)->helperText($help)->placeholder($hint)->required()->rows(5)->maxLength(16000);
 
@@ -697,7 +700,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
     public function editAction(): Action
     {
-        return Action::make('edit')->label('Editar')->form($this->fields())
+        return Action::make('edit')->label('Editar')->visible(fn () => static::MODE === 'rubric')->form($this->fields())
             ->fillForm(function (array $arguments) {
                 $row = $this->records()->where('id', $arguments['id'])->firstOrFail();
 

@@ -1,5 +1,6 @@
 <div style="display:grid;gap:1rem;font-size:.9rem;line-height:1.5">
     @if($isDocuments && count($items) > 0)
+        @if($record->usage_mode === 'physical_exam')
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:.8rem 1rem;border-radius:12px;border:1px solid rgba(20,184,166,.35);background:rgba(20,184,166,.08)">
             <div>
                 <strong style="display:block;font-size:.92rem">Documento listo para descargar ({{ count($items) }} {{ count($items) === 1 ? 'pregunta' : 'preguntas' }})</strong>
@@ -15,6 +16,7 @@
             </div>
         </div>
 
+        @endif
         <div style="display:grid;gap:.85rem">
             @foreach($items as $item)
                 <div style="border:1px solid rgba(148,163,184,.35);border-radius:12px;padding:.95rem 1.05rem">

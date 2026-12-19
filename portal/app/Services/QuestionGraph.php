@@ -71,7 +71,7 @@ class QuestionGraph
             ->where('id', $sourceId)
             ->first();
 
-        if (! $source) {
+        if (! $source || $source->kind !== 'questions' || $source->parse_job || ! in_array($source->usage_mode, [null, 'source_document'], true)) {
             throw new \RuntimeException('No se encontró el documento fuente en la biblioteca.');
         }
 
@@ -135,6 +135,9 @@ class QuestionGraph
         $usageMode = in_array($config['usage_mode'] ?? null, ['virtual_exam', 'physical_exam'], true)
             ? (string) $config['usage_mode']
             : 'virtual_exam';
+        if ($usageMode === 'virtual_exam' && array_diff($selectedTypes, ['open_ended'])) {
+            throw new \InvalidArgumentException('Las llamadas solo admiten preguntas abiertas.');
+        }
         $groupId = $config['group_id'] ?? $source->group_id;
         $sectionTitles = array_map(fn (object $s): string => (string) $s->title, $slice['sections']);
         $contextExcerpt = $this->boundedContext($slice['chunks'], $slice['text'], 52000);
@@ -494,6 +497,14 @@ class QuestionGraph
         ?array $examPlan = null,
         string $usageMode = 'virtual_exam',
     ): int {
+        if ($usageMode === 'virtual_exam') {
+            foreach ($items as $item) {
+                if (! in_array($item['type'] ?? null, ['open_ended'], true)
+                    || blank($item['compiled_question'] ?? null) || in_array(trim($item['compiled_answer'] ?? ''), ['', '-'], true)) {
+                    throw new \RuntimeException('La IA devolvió una pregunta incompatible con la llamada o sin respuesta. Vuelve a generar.');
+                }
+            }
+        }
         $referenceDoc = mb_strlen($slice['text']) > 60000
             ? mb_substr($slice['text'], 0, 60000)
             : $slice['text'];

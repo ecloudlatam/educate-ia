@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Filament\Academic\Evaluations;
-use App\Filament\Academic\QuestionGenerator;
 use App\Filament\Academic\Rubrics;
 use App\Models\User;
 use App\Services\TeachingExamples;
@@ -31,7 +30,7 @@ class RehearsalTest extends TestCase
         $tenant = DB::table('institutions')->insertGetId(['name' => 'Colegio']);
         $this->actingAs($this->actor('representative', $tenant));
         Filament::setCurrentPanel(Filament::getPanel('representative'));
-        foreach ([Rubrics::class => 'rubric', QuestionGenerator::class => 'questions'] as $class => $kind) {
+        foreach ([Rubrics::class => 'rubric'] as $class => $kind) {
             $data = TeachingExamples::fields($kind, 'math');
             Livewire::test($class)->mountAction('create')->assertSee('Crear desde cero')
                 ->set('mountedActionsData.0.example', 'math')->assertSet('mountedActionsData.0.body', $data['body'])
@@ -44,12 +43,8 @@ class RehearsalTest extends TestCase
         Livewire::test(Rubrics::class)->mountAction('create')->set('mountedActionsData.0.example', 'water')
             ->set('mountedActionsData.0.criteria.0.points', 1)->callMountedAction()->assertHasActionErrors(['criteria']);
         Livewire::test(Evaluations::class)->mountAction('createExam')
-            ->set('mountedActionsData.0.example', 'service')->assertSet('mountedActionsData.0.title', 'Atención al cliente · Pedido retrasado')
-            ->set('mountedActionsData.0.example', 'blank')->assertSet('mountedActionsData.0.title', '')->assertSet('mountedActionsData.0.questions', '')
-            ->set('mountedActionsData.0.example', 'water')->callMountedAction()->assertHasNoActionErrors();
-        $exam = DB::table('exams')->sole();
-        $this->assertCount(3, json_decode($exam->questions, true));
-        $this->assertStringContainsString('45 puntos', $exam->rubric);
+            ->assertDontSee('Elegir plantilla o ejemplo')
+            ->callMountedAction()->assertHasActionErrors(['questions_template' => 'required']);
     }
 
     public function test_rehearsal_is_private_and_never_creates_participants_or_attempts(): void
