@@ -6,6 +6,7 @@ use App\Filament\Academic\Documents;
 use App\Filament\Academic\Evaluations;
 use App\Filament\Academic\Groups;
 use App\Filament\Academic\Links;
+use App\Filament\Academic\Results;
 use App\Filament\Academic\Rubrics;
 use App\Filament\Academic\Scenarios;
 use App\Filament\Pages\Workspace;
@@ -297,9 +298,19 @@ class PublicPracticeTest extends TestCase
         $this->assertStringContainsString('0100000000', (string) $report->headers->get('Content-Disposition'));
 
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        $this->actingAs($teacher)->get('/docente/resultados')->assertOk()->assertSee('83/100 (IA)')->assertSee('2 respuestas');
+        $this->get(route('attempts.review', $attemptId))->assertOk()->assertSee('Revisión por criterio')
+            ->assertSee('Primera')->assertSee('Segunda')->assertSee('/docente/resultados')->assertSee('1 llamada');
+        $this->actingAs($otherTeacher)->get('/docente/resultados')->assertOk()->assertDontSee('0100000000');
+        \App\Services\ModulePermissions::syncForAcademic($otherTeacher, [\App\Services\ModulePermissions::LIBRARY]);
+        $this->actingAs($otherTeacher->fresh())->get('/docente/resultados')->assertForbidden();
+        $representative = $this->member($teacher->institution_id, 'representative');
+        $this->actingAs($representative)->get('/representante/resultados')->assertOk()->assertSee('0100000000');
+        $this->get(route('attempts.review', $attemptId))->assertOk()->assertSee('/representante/resultados');
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
         Livewire::actingAs($teacher)
-            ->test(Workspace::class)
-            ->assertSee('Intentos y reportes PDF')
+            ->test(Results::class)
+            ->assertSee('Llamadas y resultados')
             ->assertSee('0100000000')
             ->filterTable('cedula', '0100000000')
             ->filterTable('month', $month)

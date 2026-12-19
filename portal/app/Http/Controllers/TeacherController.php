@@ -170,6 +170,7 @@ class TeacherController extends Controller
     {
         return view('review', [
             'attempt' => $this->ownedAttempt($request, $attempt),
+            'calls' => DB::table('oral_calls')->where('attempt_id', $attempt)->orderBy('started_at')->pluck('started_at'),
             'answers' => DB::table('answers')->where('attempt_id', $attempt)->orderBy('position')->get(),
             'warnings' => DB::table('camera_warnings')->where('attempt_id', $attempt)->orderBy('observed_at')->get(),
         ]);

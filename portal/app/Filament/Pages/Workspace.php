@@ -182,6 +182,8 @@ class Workspace extends Page implements HasTable
                 'groups.name as group_name',
                 DB::raw('coalesce(attempts.participant, students.name) as display_name'),
                 DB::raw("{$dateExpr} as effective_at"),
+                DB::raw('(select count(*) from oral_calls where oral_calls.attempt_id = attempts.id) as calls_count'),
+                DB::raw('(select count(*) from answers where answers.attempt_id = attempts.id) as answers_count'),
                 DB::raw('(select count(*) from camera_warnings where camera_warnings.attempt_id = attempts.id) as warnings_count'),
             ]);
     }
@@ -512,8 +514,9 @@ class Workspace extends Page implements HasTable
         $dateExpr = 'coalesce(attempts.created_at, attempts.finished_at, attempts.suspended_at, attempts.verified_at, attempts.expires_at)';
 
         return $table
-            ->heading('Intentos y reportes PDF')
-            ->description('Busca o filtra por cédula, mes, evaluación o estado y descarga el reporte consolidado o individual en PDF.')
+            ->heading('Llamadas y resultados')
+            ->recordUrl(fn (Attempt $record) => route('attempts.review', $record->id))
+            ->description('Abre un intento para comparar las respuestas con las esperadas, leer las observaciones de la IA y confirmar la nota.')
             ->query(fn (): Builder => $this->attemptsBaseQuery())
             ->defaultSort('attempts.id', 'desc')
             ->searchable()
@@ -551,6 +554,10 @@ class Workspace extends Page implements HasTable
                     ->placeholder('Sin grupo')
                     ->sortable(),
 
+                TextColumn::make('calls_count')
+                    ->label('Llamadas')
+                    ->description(fn (Attempt $record) => $record->answers_count.($record->answers_count == 1 ? ' respuesta' : ' respuestas')),
+
                 TextColumn::make('status_label')
                     ->label('Estado')
                     ->badge()
@@ -562,7 +569,8 @@ class Workspace extends Page implements HasTable
                     }),
 
                 TextColumn::make('score_label')
-                    ->label('Calificación')
+                    ->label('Nota')
+                    ->description(fn (Attempt $record) => $record->grade !== null ? 'Definitiva' : null)
                     ->badge()
                     ->state(fn (Attempt $record): string => $record->grade !== null
                         ? $record->grade.'/100'
@@ -578,6 +586,7 @@ class Workspace extends Page implements HasTable
 
                 TextColumn::make('warnings_count')
                     ->label('Avisos')
+                    ->toggleable(isToggledHiddenByDefault: true)
                     ->badge()
                     ->formatStateUsing(fn ($state) => ((int) $state).'/'.$maxStrikes)
                     ->color(fn ($state, Attempt $record): string => ! empty($record->suspended_at) || (int) $state >= $maxStrikes
@@ -655,7 +664,7 @@ class Workspace extends Page implements HasTable
             ])
             ->actions([
                 Tables\Actions\Action::make('review')
-                    ->label('Revisar')
+                    ->label('Ver resultado')
                     ->icon('heroicon-o-eye')
                     ->url(fn (Attempt $record) => route('attempts.review', $record->id)),
                 Tables\Actions\Action::make('pdf')
