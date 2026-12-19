@@ -6,7 +6,9 @@ use App\Filament\Pages\AcademicPage;
 use App\Models\Group;
 use App\Models\User;
 use App\Services\AccountInvitations;
+use App\Services\ModulePermissions;
 use Filament\Actions\Action;
+use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -38,9 +40,14 @@ class Groups extends AcademicPage implements HasTable
     public static function canAccess(): bool
     {
         $user = auth()->user();
+        if (! $user || ! in_array($user->role, ['representative', 'teacher'], true) || ! $user->mayUseWorkspace($user->role)) {
+            return false;
+        }
+        if ($user->role === 'teacher') {
+            return $user->can(ModulePermissions::MONITORING);
+        }
 
-        return $user && in_array($user->role, ['representative', 'teacher'], true)
-            && $user->mayUseWorkspace($user->role);
+        return true;
     }
 
     private function canManageGroups(): bool
@@ -141,14 +148,14 @@ class Groups extends AcademicPage implements HasTable
                     ->description(fn (Group $record) => $record->description ?: ($record->is_general ? 'Grupo principal · visible para toda la institución' : 'Sin descripción')),
 
                 TextColumn::make('members_list')
-                    ->label('Profesionales')
+                    ->label('Académicos')
                     ->badge()
                     ->color('primary')
-                    ->state(fn (Group $record): string => ((int) $record->members_count).' '.((int) $record->members_count === 1 ? 'profesional' : 'profesionales'))
+                    ->state(fn (Group $record): string => ((int) $record->members_count).' '.((int) $record->members_count === 1 ? 'académico' : 'académicos'))
                     ->description(function (Group $record): string {
                         $names = $record->users()->orderBy('users.name')->pluck('users.name')->all();
 
-                        return $names !== [] ? implode(', ', $names) : 'Sin profesionales asignados';
+                        return $names !== [] ? implode(', ', $names) : 'Sin académicos asignados';
                     }),
 
                 TextColumn::make('exams_count')
@@ -164,16 +171,21 @@ class Groups extends AcademicPage implements HasTable
             ])
             ->actions([
                 Tables\Actions\Action::make('addProfessional')
-                    ->label('Nuevo profesional')
+                    ->label('Nuevo académico')
                     ->icon('heroicon-o-user-plus')
                     ->color('primary')
                     ->visible(fn () => $canManage)
-                    ->modalHeading(fn (Group $record) => 'Invitar profesional a '.$record->name)
-                    ->modalDescription('El profesional recibirá un correo para activar su cuenta y quedará asignado automáticamente a este grupo.')
+                    ->modalHeading(fn (Group $record) => 'Invitar académico a '.$record->name)
+                    ->modalDescription('El académico recibirá un correo para activar su cuenta y quedará asignado automáticamente a este grupo.')
                     ->modalSubmitActionLabel('Crear e invitar')
                     ->form([
                         TextInput::make('name')->label('Nombre completo')->required()->maxLength(120),
                         TextInput::make('email')->label('Correo electrónico')->email()->required()->maxLength(255)->unique('users', 'email'),
+                        CheckboxList::make('modules')
+                            ->label('Permisos de módulos')
+                            ->options(ModulePermissions::options())
+                            ->default(ModulePermissions::defaultsForAcademic())
+                            ->columns(1),
                     ])
                     ->action(function (Group $record, array $data): void {
                         abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id, 403);
@@ -183,9 +195,9 @@ class Groups extends AcademicPage implements HasTable
                             'email' => $data['email'],
                             'password' => Str::random(48),
                             'pending_activation' => true,
-                        ], 'teacher', (int) $record->institution_id);
+                        ], 'teacher', (int) $record->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
                         $member->syncInstitutionGroups([$record->id]);
-                        $result = $invitations->send($member, 'Profesional creado y asignado al grupo.');
+                        $result = $invitations->send($member, 'Académico creado y asignado al grupo.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                     }),
@@ -255,10 +267,10 @@ class Groups extends AcademicPage implements HasTable
 
         return [
             Action::make('inviteProfessional')
-                ->label('Invitar profesional')
+                ->label('Invitar académico')
                 ->icon('heroicon-o-user-plus')
                 ->color('gray')
-                ->modalDescription('Crea un docente o profesional y asígnalo de inmediato a uno o varios grupos.')
+                ->modalDescription('Crea un académico, define a qué módulos tendrá acceso y asígnalo de inmediato a uno o varios grupos.')
                 ->modalSubmitActionLabel('Crear e invitar')
                 ->form([
                     TextInput::make('name')->label('Nombre completo')->required()->maxLength(120),
@@ -272,7 +284,12 @@ class Groups extends AcademicPage implements HasTable
                             ->orderBy('name')
                             ->pluck('name', 'id')
                             ->all())
-                        ->helperText('El profesional tendrá acceso a todas las evaluaciones de los grupos seleccionados.'),
+                        ->helperText('El académico tendrá acceso a los materiales y evaluaciones de los grupos seleccionados más el grupo General.'),
+                    CheckboxList::make('modules')
+                        ->label('Permisos de módulos')
+                        ->options(ModulePermissions::options())
+                        ->default(ModulePermissions::defaultsForAcademic())
+                        ->columns(1),
                 ])
                 ->action(function (array $data): void {
                     abort_unless($this->canManageGroups(), 403);
@@ -282,11 +299,11 @@ class Groups extends AcademicPage implements HasTable
                         'email' => $data['email'],
                         'password' => Str::random(48),
                         'pending_activation' => true,
-                    ], 'teacher', (int) auth()->user()->institution_id);
+                    ], 'teacher', (int) auth()->user()->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
                     if (! empty($data['group_ids'])) {
                         $member->syncInstitutionGroups($data['group_ids']);
                     }
-                    $result = $invitations->send($member, 'Profesional invitado correctamente.');
+                    $result = $invitations->send($member, 'Académico invitado correctamente.');
                     $notification = Notification::make()->title($result['message']);
                     $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                 }),

@@ -7,6 +7,7 @@ use App\Models\Exam;
 use App\Models\User;
 use App\Services\Practices;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
@@ -63,7 +64,7 @@ class ExamsTable extends Component implements HasForms, HasTable
             ->query(fn (): Builder => $this->tableQuery())
             ->defaultSort('exams.id', 'desc')
             ->searchable()
-            ->searchPlaceholder('Buscar evaluación, docente o escenario…')
+            ->searchPlaceholder('Buscar evaluación, académico o temario…')
             ->columns([
                 TextColumn::make('title')
                     ->label('Evaluación')
@@ -71,8 +72,8 @@ class ExamsTable extends Component implements HasForms, HasTable
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q
                         ->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(exams.scenario, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
-                    ->description(fn (Exam $record) => Str::limit(trim((string) $record->scenario), 70)),
+                        ->orWhereRaw('lower(coalesce(exams.syllabus, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->description(fn (Exam $record) => Str::limit(trim((string) $record->syllabus), 70)),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -83,7 +84,7 @@ class ExamsTable extends Component implements HasForms, HasTable
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(groups.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
 
                 TextColumn::make('author_name')
-                    ->label('Docente')
+                    ->label('Académico')
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
 
@@ -131,11 +132,23 @@ class ExamsTable extends Component implements HasForms, HasTable
                             ->maxValue(8760)
                             ->default(24)
                             ->required(),
+                        Select::make('student_group_id')
+                            ->label('Grupo de estudiantes autorizado (opcional)')
+                            ->placeholder('Enlace abierto a cualquier cédula')
+                            ->searchable()
+                            ->options(function (): array {
+                                /** @var User|null $user */
+                                $user = Filament::auth()->user() ?? auth()->user();
+
+                                return $user ? (new Practices($user))->studentGroupOptions() : [];
+                            })
+                            ->helperText('Si eliges un grupo, solo podrán ingresar las cédulas registradas en esa nómina.'),
                     ])
                     ->action(function (Exam $record, array $data): void {
                         /** @var User $actor */
                         $actor = Filament::auth()->user() ?? auth()->user();
-                        (new Practices($actor))->publish((int) $record->id, (int) $data['hours']);
+                        $studentGroupId = filled($data['student_group_id'] ?? null) ? (int) $data['student_group_id'] : null;
+                        (new Practices($actor))->publish((int) $record->id, (int) $data['hours'], $studentGroupId);
                         $this->redirect(Links::getUrl(panel: $actor->role));
                     }),
 
@@ -167,7 +180,6 @@ class ExamsTable extends Component implements HasForms, HasTable
                         return new HtmlString(
                             '<div class="space-y-4 text-sm">'
                             .'<div><strong>Temario</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->syllabus).'</div></div>'
-                            .'<div><strong>Escenario</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->scenario).'</div></div>'
                             .'<div><strong>Preguntas</strong><div class="mt-1 space-y-1">'.$list.'</div></div>'
                             .(filled($record->expected) ? '<div><strong>Respuestas esperadas</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->expected).'</div></div>' : '')
                             .'<div><strong>Rúbrica</strong><div class="mt-1" style="white-space:pre-wrap">'.e($record->rubric).'</div></div>'

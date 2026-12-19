@@ -2,13 +2,17 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Academic\ApiConsumptions;
+use App\Filament\Academic\Documents;
 use App\Filament\Academic\Links;
+use App\Filament\Academic\StudentGroups;
 use App\Models\Attempt;
 use App\Models\Group;
 use App\Models\Institution;
 use App\Models\User;
 use App\Services\AccountInvitations;
 use App\Services\BookIndexer;
+use App\Services\ModulePermissions;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
 use App\Services\Questionnaire;
@@ -16,6 +20,7 @@ use App\Services\TeachingExamples;
 use Carbon\Carbon;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -53,7 +58,7 @@ class Workspace extends Page implements HasTable
     {
         return match (Filament::getCurrentPanel()?->getId()) {
             'superuser' => 'Instituciones',
-            'representative' => 'Docentes',
+            'representative' => 'Académicos',
             default => 'Evaluaciones',
         };
     }
@@ -85,6 +90,41 @@ class Workspace extends Page implements HasTable
         $panel = Filament::getCurrentPanel();
 
         return $panel && (Filament::auth()->user()?->canAccessPanel($panel) ?? false);
+    }
+
+    public static function shouldRegisterNavigation(): bool
+    {
+        $panel = Filament::getCurrentPanel();
+        $user = Filament::auth()->user();
+        if ($panel?->getId() === 'teacher' && $user && ! $user->can(ModulePermissions::EVALUATIONS)) {
+            return false;
+        }
+
+        return static::canAccess();
+    }
+
+    public function mount(): void
+    {
+        /** @var User|null $user */
+        $user = Filament::auth()->user();
+        if ($user && $user->role === 'teacher' && static::class === self::class && ! $user->can(ModulePermissions::EVALUATIONS)) {
+            if ($user->can(ModulePermissions::LIBRARY)) {
+                $this->redirect(Documents::getUrl(panel: 'teacher'));
+
+                return;
+            }
+            if ($user->can(ModulePermissions::STUDENT_GROUPS)) {
+                $this->redirect(StudentGroups::getUrl(panel: 'teacher'));
+
+                return;
+            }
+            if ($user->can(ModulePermissions::MONITORING)) {
+                $this->redirect(ApiConsumptions::getUrl(panel: 'teacher'));
+
+                return;
+            }
+            abort(403, 'El representante aún no te ha habilitado módulos en esta institución.');
+        }
     }
 
     private function workspaceMode(): string
@@ -128,7 +168,7 @@ class Workspace extends Page implements HasTable
     {
         /** @var User|null $user */
         $user = Filament::auth()->user();
-        if (! $user || $user->role === 'superuser' || ! $user->can('attempts.review')) {
+        if (! $user || $user->role === 'superuser' || ! $user->can('attempts.review') || ! $user->can(ModulePermissions::EVALUATIONS)) {
             return Attempt::query()->whereRaw('1 = 0');
         }
 
@@ -142,7 +182,7 @@ class Workspace extends Page implements HasTable
             ->select([
                 'attempts.*',
                 'exams.title as exam_title',
-                'exams.scenario as exam_scenario',
+                'exams.syllabus as exam_syllabus',
                 'groups.name as group_name',
                 DB::raw('coalesce(attempts.participant, students.name) as display_name'),
                 DB::raw("{$dateExpr} as effective_at"),
@@ -342,17 +382,17 @@ class Workspace extends Page implements HasTable
         $actor = Filament::auth()->user();
 
         return $table
-            ->heading('Docentes')
-            ->description('Administra grupos y reenvía invitaciones pendientes.')
+            ->heading('Académicos')
+            ->description('Administra grupos, permisos por módulo y reenvía invitaciones pendientes.')
             ->query(fn (): Builder => User::query()
                 ->where('institution_id', $actor->institution_id)
                 ->where('role', 'teacher'))
             ->defaultSort('teacher_group', 'asc')
             ->searchable()
-            ->searchPlaceholder('Buscar docente, correo o grupo…')
+            ->searchPlaceholder('Buscar académico, correo o grupo…')
             ->columns([
                 TextColumn::make('name')
-                    ->label('Docente')
+                    ->label('Académico')
                     ->weight('semibold')
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
@@ -373,6 +413,13 @@ class Workspace extends Page implements HasTable
                         return $names !== [] ? $names : ($record->teacher_group ? [$record->teacher_group] : []);
                     })
                     ->placeholder('Sin grupo'),
+
+                TextColumn::make('active_modules')
+                    ->label('Módulos activos')
+                    ->badge()
+                    ->color('primary')
+                    ->state(fn (User $record): array => ModulePermissions::activeLabelsForUser($record))
+                    ->placeholder('Sin módulos'),
 
                 TextColumn::make('status_label')
                     ->label('Estado')
@@ -405,6 +452,26 @@ class Workspace extends Page implements HasTable
             ], layout: FiltersLayout::AboveContent)
             ->filtersFormColumns(2)
             ->actions([
+                Tables\Actions\Action::make('editModules')
+                    ->label('Módulos')
+                    ->icon('heroicon-o-shield-check')
+                    ->color('primary')
+                    ->visible(fn () => auth()->user()->can('teachers.manage'))
+                    ->modalHeading(fn (User $record) => 'Permisos de módulos · '.$record->name)
+                    ->modalDescription('Activa o desactiva los paquetes de módulos disponibles para este académico (Spatie Permission).')
+                    ->fillForm(fn (User $record) => ['modules' => ModulePermissions::activeForUser($record)])
+                    ->form([
+                        CheckboxList::make('modules')
+                            ->label('Paquetes habilitados')
+                            ->options(ModulePermissions::options())
+                            ->columns(1),
+                    ])
+                    ->action(function (User $record, array $data): void {
+                        abort_unless(auth()->user()->can('teachers.manage') && auth()->user()->institution_id === $record->institution_id && $record->role === 'teacher', 403);
+                        ModulePermissions::syncForAcademic($record, $data['modules'] ?? []);
+                        Notification::make()->success()->title('Permisos de módulos actualizados.')->send();
+                    }),
+
                 Tables\Actions\Action::make('editGroup')
                     ->label('Grupos')
                     ->icon('heroicon-o-user-group')
@@ -417,7 +484,7 @@ class Workspace extends Page implements HasTable
                             ->multiple()
                             ->searchable()
                             ->options(fn () => $this->institutionGroupOptions())
-                            ->helperText('El profesional podrá crear y ver todas las evaluaciones de los grupos asignados.'),
+                            ->helperText('El académico podrá crear y ver todas las evaluaciones y materiales de los grupos asignados más el grupo General.'),
                     ])
                     ->action(function (User $record, array $data): void {
                         abort_unless(auth()->user()->can('teachers.manage') && auth()->user()->institution_id === $record->institution_id && $record->role === 'teacher', 403);
@@ -438,8 +505,8 @@ class Workspace extends Page implements HasTable
                     }),
             ])
             ->paginated([10, 25, 50])
-            ->emptyStateHeading('Aún no hay docentes registrados')
-            ->emptyStateDescription('Usa «Invitar docente» arriba para añadir al equipo docente.');
+            ->emptyStateHeading('Aún no hay académicos registrados')
+            ->emptyStateDescription('Usa «Invitar académico» arriba para añadir al equipo académico.');
     }
 
     private function attemptsTable(Table $table): Table
@@ -450,7 +517,7 @@ class Workspace extends Page implements HasTable
 
         return $table
             ->heading('Intentos y reportes PDF')
-            ->description('Busca o filtra por cédula, mes, escenario o estado y descarga el reporte consolidado o individual en PDF.')
+            ->description('Busca o filtra por cédula, mes, evaluación o estado y descarga el reporte consolidado o individual en PDF.')
             ->query(fn (): Builder => $this->attemptsBaseQuery())
             ->defaultSort('attempts.id', 'desc')
             ->searchable()
@@ -475,11 +542,11 @@ class Workspace extends Page implements HasTable
                     ->searchable(query: fn (Builder $query, string $search) => $query->orWhereRaw('lower(coalesce(attempts.participant, students.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
 
                 TextColumn::make('exam_title')
-                    ->label('Escenario / evaluación')
-                    ->description(fn (Attempt $record) => Str::limit(trim((string) $record->exam_scenario), 52))
+                    ->label('Evaluación')
+                    ->description(fn (Attempt $record) => Str::limit(trim((string) $record->exam_syllabus), 52))
                     ->searchable(query: fn (Builder $query, string $search) => $query
                         ->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(exams.scenario, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                        ->orWhereRaw('lower(coalesce(exams.syllabus, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -557,8 +624,8 @@ class Workspace extends Page implements HasTable
                     }),
 
                 SelectFilter::make('exam_id')
-                    ->label('Escenario / evaluación')
-                    ->placeholder('Todos los escenarios')
+                    ->label('Evaluación')
+                    ->placeholder('Todas las evaluaciones')
                     ->searchable()
                     ->options(fn () => $this->availableExams())
                     ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
@@ -655,9 +722,9 @@ class Workspace extends Page implements HasTable
 
             return [
                 Action::make('inviteTeacher')
-                    ->label('Invitar docente')
+                    ->label('Invitar académico')
                     ->icon('heroicon-o-user-plus')
-                    ->modalDescription('El docente recibirá un correo para crear su contraseña en las próximas 24 horas.')
+                    ->modalDescription('El académico recibirá un correo para crear su contraseña en las próximas 24 horas.')
                     ->modalSubmitActionLabel('Enviar invitación')
                     ->form([
                         TextInput::make('name')->label('Nombre')->required()->maxLength(120),
@@ -668,6 +735,11 @@ class Workspace extends Page implements HasTable
                             ->searchable()
                             ->options(fn () => $this->institutionGroupOptions())
                             ->helperText('Opcional. Puedes asignar uno o varios grupos creados en la pestaña Grupos.'),
+                        CheckboxList::make('modules')
+                            ->label('Permisos de módulos')
+                            ->options(ModulePermissions::options())
+                            ->default(ModulePermissions::defaultsForAcademic())
+                            ->columns(1),
                     ])
                     ->action(function (array $data): void {
                         $actor = auth()->user();
@@ -678,32 +750,31 @@ class Workspace extends Page implements HasTable
                             'email' => $data['email'],
                             'password' => Str::random(48),
                             'pending_activation' => true,
-                        ], 'teacher', (int) $actor->institution_id);
+                        ], 'teacher', (int) $actor->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
                         if (! empty($data['group_ids'])) {
                             $teacher->syncInstitutionGroups($data['group_ids']);
                         }
-                        $result = $invitations->send($teacher, 'Invitación docente enviada.');
+                        $result = $invitations->send($teacher, 'Invitación enviada al académico.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                     }),
             ];
         }
 
-        if (! auth()->user()->can('exams.manage')) {
+        if (! auth()->user()->can('exams.manage') || ! auth()->user()->can(ModulePermissions::EVALUATIONS)) {
             return [];
         }
 
         $help = [
-            'scenario' => 'Describe la situación y el objetivo que verá el participante antes de responder.',
             'questions' => 'Una pregunta por línea, sin respuestas. ElevenLabs las leerá en este orden. Hay 60 segundos para responder cada una.',
-            'rubric' => 'Indica cómo calificar las respuestas sobre 100. Solo se muestra a quien revisa la evaluación.',
+            'rubric' => 'Indica cómo calificar las respuestas sobre 100 con base en el conocimiento del libro. Solo se muestra a quien revisa la evaluación.',
         ];
         $fields = [
             TeachingExamples::selector('exam'),
             TextInput::make('title')->label('Título de la evaluación')->helperText('Aparece al abrir el enlace público y en el historial. Incluye materia y tema.')->placeholder('Contabilidad · Partida doble')->required()->maxLength(150),
-            Textarea::make('syllabus')->label('Temario')->helperText('Enumera los contenidos que se evaluarán. Usa esta guía para elegir las preguntas.')->placeholder('Ecuación contable, partida doble, libro diario y balance general.')->required()->maxLength(4000),
+            Textarea::make('syllabus')->label('Temario')->helperText('Enumera los contenidos del libro que se evaluarán.')->placeholder('Ecuación contable, partida doble, libro diario y balance general.')->required()->maxLength(4000),
         ];
-        foreach (['scenario' => 'Escenario', 'questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
+        foreach (['questions' => 'Preguntas', 'rubric' => 'Rúbrica'] as $key => $title) {
             $fields[] = Select::make($key.'_template')->label($title.' de la biblioteca')->placeholder('Escribir manualmente')->helperText('Opcional. Copia el contenido guardado al campo siguiente. Puedes adaptarlo sin cambiar el original.')->searchable()
                 ->options(fn () => $this->library()->materials($key)->whereNull('parse_job')->where('body', '!=', '')->pluck('title', 'id'))
                 ->dehydrated(false)->live()->afterStateUpdated(function (Set $set, $state) use ($key) {
@@ -741,7 +812,7 @@ class Workspace extends Page implements HasTable
                     })
                     ->helperText('Recorta solo los capítulos evaluados para el RAG de ElevenLabs sin cargar todo el libro.');
             }
-            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength($key === 'scenario' ? 4000 : 16000);
+            $fields[] = Textarea::make($key)->label($key === 'questions' ? 'Preguntas, una por línea (máximo 30)' : $title)->helperText($help[$key])->required()->rows($key === 'questions' ? 6 : 3)->maxLength(16000);
             if ($key === 'questions') {
                 $fields[] = Textarea::make('expected')->label('Respuestas esperadas para la revisión')->rows(5)->maxLength(30000)->helperText('Una solución por línea en el mismo orden que las preguntas. Usa un guion si no se especifica. Si cambias el orden, ajusta también las soluciones.');
                 $fields[] = Textarea::make('document')->label('Conocimiento del agente')->rows(5)->helperText('El texto se enviará a ElevenLabs al preparar la llamada. Retira información privada y soluciones. Si se deja vacío se usará el temario.');
@@ -751,7 +822,7 @@ class Workspace extends Page implements HasTable
         return [Action::make('createExam')->label('Crear evaluación')->modalSubmitActionLabel('Guardar evaluación')->form($fields)->action(function (array $data) {
             $library = $this->library();
             $groupId = $library->resolveGroupId(null);
-            unset($data['group_id']);
+            unset($data['group_id'], $data['scenario']);
             Questionnaire::checkExpected($data['questions'], $data['expected'] ?? null);
             $data['questions'] = json_encode(Questionnaire::validate($data['questions'], 'mountedActionsData.0.questions'), JSON_THROW_ON_ERROR);
             DB::table('exams')->insert([...$data, 'group_id' => $groupId, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
@@ -765,8 +836,14 @@ class Workspace extends Page implements HasTable
     {
         return Action::make('publish')->label('Generar enlace público')->form([
             TextInput::make('hours')->label('Duración en horas')->helperText('El plazo empieza al crear el enlace. Durante ese tiempo pueden entrar varias personas.')->integer()->minValue(1)->maxValue(8760)->default(24)->required(),
+            Select::make('student_group_id')
+                ->label('Grupo de estudiantes autorizado (opcional)')
+                ->placeholder('Enlace abierto a cualquier cédula')
+                ->searchable()
+                ->options(fn () => $this->library()->studentGroupOptions()),
         ])->action(function (array $arguments, array $data) {
-            $this->library()->publish($arguments['id'], $data['hours']);
+            $studentGroupId = filled($data['student_group_id'] ?? null) ? (int) $data['student_group_id'] : null;
+            $this->library()->publish($arguments['id'], $data['hours'], $studentGroupId);
             $this->redirect(Links::getUrl(panel: auth()->user()->role));
         });
     }

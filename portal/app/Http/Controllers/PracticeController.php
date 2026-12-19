@@ -28,6 +28,17 @@ class PracticeController extends Controller
                 'cedula' => 'Tu acceso a esta evaluación con este enlace fue suspendido automáticamente por infracciones de supervisión.',
             ]);
         }
+        if (! empty($link->student_group_id)) {
+            $isAllowed = DB::table('student_group_members')
+                ->where('student_group_id', (int) $link->student_group_id)
+                ->where('identification', $id)
+                ->exists();
+            if (! $isAllowed) {
+                return back()->withInput()->withErrors([
+                    'cedula' => 'Tu número de identificación no está habilitado en el grupo de estudiantes asignado a esta evaluación.',
+                ]);
+            }
+        }
         $error = 'No pudimos consultar la cédula. Inténtalo más tarde.';
         if (! config('exam.ecuador_key')) {
             return back()->withInput()->withErrors(['cedula' => $error]);

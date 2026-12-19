@@ -10,9 +10,11 @@ class Rubrics extends MaterialPage
 
     protected static ?string $title = 'Rúbricas';
 
-    protected static ?int $navigationSort = 2;
+    protected static ?int $navigationSort = 3;
 
     protected const KIND = 'rubric';
+
+    protected const MODE = 'rubric';
 
     protected const LABEL = 'Crear rúbrica';
 

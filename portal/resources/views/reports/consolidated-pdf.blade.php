@@ -293,14 +293,14 @@
         <span class="filter-sep">|</span>
         Cédula: <strong>{{ $filters['cedula'] !== '' ? $filters['cedula'] : 'Todas' }}</strong>
         <span class="filter-sep">|</span>
-        Evaluación / Escenario: <strong>{{ $selectedExam ? $selectedExam->title : 'Todas' }}</strong>
+        Evaluación: <strong>{{ $selectedExam ? $selectedExam->title : 'Todas' }}</strong>
         <span class="filter-sep">|</span>
         Estado: <strong>{{ $statusLabels[$filters['status']] ?? 'Todos' }}</strong>
     </div>
 
-    @if($selectedExam && filled($selectedExam->scenario))
+    @if($selectedExam && filled($selectedExam->syllabus))
         <div class="scenario-box">
-            <strong>Escenario evaluado:</strong> {{ Str::limit(trim($selectedExam->scenario), 320) }}
+            <strong>Temario evaluado:</strong> {{ Str::limit(trim($selectedExam->syllabus), 320) }}
         </div>
     @endif
 
@@ -342,7 +342,7 @@
                     <th style="width: 11%">Fecha (EC)</th>
                     <th style="width: 12%">Cédula</th>
                     <th style="width: 19%">Participante</th>
-                    <th style="width: 22%">Evaluación / Escenario</th>
+                    <th style="width: 22%">Evaluación / Temario</th>
                     <th style="width: 11%">Estado</th>
                     <th style="width: 10%">Calificación</th>
                     <th style="width: 15%">Supervisión</th>
@@ -375,7 +375,7 @@
                         </td>
                         <td>
                             <strong>{{ $attempt->title }}</strong>@if(!empty($attempt->group_name)) · <span class="badge badge-neutral">{{ $attempt->group_name }}</span>@endif<br>
-                            <span class="muted">{{ Str::limit(trim($attempt->scenario ?? ''), 75) }}</span>
+                            <span class="muted">{{ Str::limit(trim($attempt->syllabus ?? ''), 75) }}</span>
                         </td>
                         <td><span class="badge {{ $badge[1] }}">{{ $badge[0] }}</span></td>
                         <td>

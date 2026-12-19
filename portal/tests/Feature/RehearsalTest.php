@@ -2,10 +2,9 @@
 
 namespace Tests\Feature;
 
-use App\Filament\Academic\Documents;
 use App\Filament\Academic\Evaluations;
+use App\Filament\Academic\QuestionGenerator;
 use App\Filament\Academic\Rubrics;
-use App\Filament\Academic\Scenarios;
 use App\Models\User;
 use App\Services\TeachingExamples;
 use Filament\Facades\Filament;
@@ -32,7 +31,7 @@ class RehearsalTest extends TestCase
         $tenant = DB::table('institutions')->insertGetId(['name' => 'Colegio']);
         $this->actingAs($this->actor('representative', $tenant));
         Filament::setCurrentPanel(Filament::getPanel('representative'));
-        foreach ([Scenarios::class => 'scenario', Rubrics::class => 'rubric', Documents::class => 'questions'] as $class => $kind) {
+        foreach ([Rubrics::class => 'rubric', QuestionGenerator::class => 'questions'] as $class => $kind) {
             $data = TeachingExamples::fields($kind, 'math');
             Livewire::test($class)->mountAction('create')->assertSee('Crear desde cero')
                 ->set('mountedActionsData.0.example', 'math')->assertSet('mountedActionsData.0.body', $data['body'])
@@ -57,7 +56,7 @@ class RehearsalTest extends TestCase
     {
         $tenant = DB::table('institutions')->insertGetId(['name' => 'Colegio']);
         $teacher = $this->actor('teacher', $tenant);
-        $id = DB::table('exams')->insertGetId(['institution_id' => $tenant, 'user_id' => $teacher->id, 'title' => 'Ejemplo', 'scenario' => 'Escenario', 'syllabus' => 'Tema', 'rubric' => 'Rúbrica', 'questions' => '["Pregunta"]']);
+        $id = DB::table('exams')->insertGetId(['institution_id' => $tenant, 'user_id' => $teacher->id, 'title' => 'Ejemplo', 'syllabus' => 'Tema', 'rubric' => 'Rúbrica', 'questions' => '["Pregunta"]']);
         $url = route('rehearsal.show', $id);
         $this->withoutVite()->get($url)->assertRedirect();
         $this->actingAs($this->actor('teacher', $tenant))->get($url)->assertNotFound();

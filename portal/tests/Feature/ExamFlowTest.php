@@ -292,7 +292,7 @@ class ExamFlowTest extends TestCase
         ]);
         $exam = DB::table('exams')->insertGetId([
             'institution_id' => $tenant, 'user_id' => $teacher->id, 'title' => 'Examen de prueba',
-            'scenario' => 'Escenario', 'syllabus' => 'Temario', 'rubric' => 'Criterios',
+            'syllabus' => 'Temario', 'rubric' => 'Criterios',
             'questions' => json_encode(['Primera pregunta', 'Segunda pregunta']),
         ]);
 

@@ -6,6 +6,7 @@ use App\Filament\Pages\Workspace;
 use App\Services\OralResults;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
+use App\Services\QuestionnaireDocxExporter;
 use App\Services\QuestionnaireFormatter;
 use Carbon\Carbon;
 use Dompdf\Dompdf;
@@ -77,7 +78,6 @@ class TeacherController extends Controller
         $tenant = $this->tenant($request);
         $data = $request->validate([
             'title' => 'required|string|max:150',
-            'scenario' => 'required|string|max:4000',
             'syllabus' => 'required|string|max:4000',
             'questions' => 'required|string|max:12000',
             'rubric' => 'required|string|max:12000',
@@ -157,7 +157,7 @@ class TeacherController extends Controller
             'exams.rubric',
             'exams.expected',
             'exams.questions',
-            'exams.scenario',
+            'exams.syllabus',
             'exams.title',
             'groups.name as group_name',
             'institutions.name as institution_name',
@@ -268,7 +268,7 @@ class TeacherController extends Controller
             ->get([
                 'attempts.*',
                 'exams.title',
-                'exams.scenario',
+                'exams.syllabus',
                 'groups.name as group_name',
                 'institutions.name as institution_name',
                 'students.email as student_email',
@@ -287,7 +287,7 @@ class TeacherController extends Controller
 
         $institution = DB::table('institutions')->find($tenant);
         $selectedExam = $examId
-            ? DB::table('exams')->where('institution_id', $tenant)->find($examId, ['id', 'title', 'scenario'])
+            ? DB::table('exams')->where('institution_id', $tenant)->find($examId, ['id', 'title', 'syllabus'])
             : null;
         $selectedGroup = $groupId
             ? DB::table('groups')->where('institution_id', $tenant)->find($groupId, ['id', 'name'])
@@ -418,6 +418,49 @@ class TeacherController extends Controller
 
         return response($dompdf->output(), 200, [
             'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function materialDocx(
+        Request $request,
+        int $material,
+        QuestionnaireFormatter $formatter,
+        QuestionnaireDocxExporter $exporter,
+    ): Response {
+        $this->tenant($request);
+        $query = DB::table('materials')
+            ->join('institutions', 'materials.institution_id', '=', 'institutions.id')
+            ->join('users', 'materials.user_id', '=', 'users.id')
+            ->leftJoin('groups', 'materials.group_id', '=', 'groups.id')
+            ->where('materials.id', $material)
+            ->where('materials.kind', 'questions');
+        Practices::applyScope($query, $request->user(), 'materials');
+
+        $record = $query->first([
+            'materials.*',
+            'institutions.name as institution_name',
+            'users.name as author_name',
+            'groups.name as group_name',
+        ]);
+        abort_unless($record, 404);
+
+        $includeAnswers = $request->boolean('answers');
+        $items = $formatter->items($record, embedImagesForPdf: false);
+        $binary = $exporter->render($items, [
+            'title' => (string) $record->title,
+            'institution' => (string) $record->institution_name,
+            'group' => $record->group_name ? (string) $record->group_name : null,
+            'include_answers' => $includeAnswers,
+        ]);
+
+        $slug = Str::slug($record->title) ?: 'cuestionario';
+        $suffix = $includeAnswers ? 'clave-docente' : 'examen';
+        $filename = "{$slug}-{$suffix}.docx";
+
+        return response($binary, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             'Content-Disposition' => 'attachment; filename="'.$filename.'"',
             'Cache-Control' => 'no-store',
         ]);

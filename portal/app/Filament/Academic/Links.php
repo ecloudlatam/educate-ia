@@ -4,6 +4,7 @@ namespace App\Filament\Academic;
 
 use App\Filament\Pages\AcademicPage;
 use App\Models\PracticeLink;
+use App\Services\ModulePermissions;
 use App\Services\Practices;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
@@ -32,6 +33,11 @@ class Links extends AcademicPage implements HasTable
 
     protected static string $view = 'filament.links';
 
+    public static function canAccess(): bool
+    {
+        return parent::canAccess() && (auth()->user()?->can(ModulePermissions::EVALUATIONS) ?? false);
+    }
+
     private function tableQuery(): Builder
     {
         $user = auth()->user();
@@ -40,11 +46,13 @@ class Links extends AcademicPage implements HasTable
             ->join('exams', 'practice_links.exam_id', '=', 'exams.id')
             ->join('users', 'users.id', '=', 'practice_links.user_id')
             ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
+            ->leftJoin('student_groups', 'student_groups.id', '=', 'practice_links.student_group_id')
             ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'exams'))
             ->select([
                 'practice_links.*',
                 'exams.title as exam_title',
                 'groups.name as group_name',
+                'student_groups.name as student_group_name',
                 'users.name as author_name',
                 DB::raw('(select count(*) from attempts where attempts.practice_link_id = practice_links.id) as attempts_count'),
             ]);
@@ -69,7 +77,7 @@ class Links extends AcademicPage implements HasTable
             ->query(fn (): Builder => $this->tableQuery())
             ->defaultSort('practice_links.id', 'desc')
             ->searchable()
-            ->searchPlaceholder('Buscar por evaluación o docente…')
+            ->searchPlaceholder('Buscar por evaluación o académico…')
             ->columns([
                 TextColumn::make('exam_title')
                     ->label('Evaluación')
@@ -84,8 +92,14 @@ class Links extends AcademicPage implements HasTable
                     ->placeholder('Sin grupo')
                     ->sortable(),
 
+                TextColumn::make('student_group_name')
+                    ->label('Padrón estudiantes')
+                    ->badge()
+                    ->color('primary')
+                    ->placeholder('Abierto'),
+
                 TextColumn::make('author_name')
-                    ->label('Docente')
+                    ->label('Académico')
                     ->sortable()
                     ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
 

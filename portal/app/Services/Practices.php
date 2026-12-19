@@ -123,14 +123,35 @@ class Practices
             ->select('practice_links.*', 'exams.title', 'exams.group_id', 'groups.name as group_name', 'users.name');
     }
 
-    public function publish(int $id, int $hours): string
+    public function studentGroupOptions(): array
     {
-        abort_unless($this->actor->can('exams.manage') && $hours >= 1 && $hours <= 8760, 403);
+        return self::applyScope(DB::table('student_groups'), $this->actor, 'student_groups')
+            ->orderBy('student_groups.name')
+            ->pluck('student_groups.name', 'student_groups.id')
+            ->all();
+    }
+
+    public function publish(int $id, int $hours, ?int $studentGroupId = null): string
+    {
+        abort_unless($this->actor->can('exams.manage') && $this->actor->can(ModulePermissions::EVALUATIONS) && $hours >= 1 && $hours <= 8760, 403);
         abort_unless($this->exams()->where('exams.id', $id)->exists(), 404);
+
+        $resolvedStudentGroupId = null;
+        if ($studentGroupId !== null && $studentGroupId > 0) {
+            abort_unless(
+                self::applyScope(DB::table('student_groups'), $this->actor, 'student_groups')
+                    ->where('student_groups.id', $studentGroupId)
+                    ->exists(),
+                403
+            );
+            $resolvedStudentGroupId = $studentGroupId;
+        }
+
         $token = Str::random(64);
         DB::table('practice_links')->insert([
             'user_id' => $this->actor->id,
             'exam_id' => $id,
+            'student_group_id' => $resolvedStudentGroupId,
             'created_at' => now()->timestamp,
             'expires_at' => now()->addHours($hours)->timestamp,
             'token_hash' => hash('sha256', $token),

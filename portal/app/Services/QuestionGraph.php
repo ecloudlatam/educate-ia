@@ -19,6 +19,18 @@ class QuestionGraph
         'image_choice' => 'Opción con imágenes del libro (marcar con X)',
     ];
 
+    /**
+     * Tipos de pregunta habilitados en la interfaz del Generador de Preguntas (sin imágenes por ahora).
+     */
+    public const GENERATOR_QUESTION_TYPES = [
+        'multiple_choice' => 'Opción múltiple (A, B, C, D)',
+        'true_false' => 'Verdadero o falso (con justificación)',
+        'open_ended' => 'Abiertas con respuesta esperada',
+        'fill_blank' => 'Completar espacios en blanco',
+        'matching' => 'Relacionar columnas / Unir con línea',
+        'sequence' => 'Secuencia lógica / Ordenamiento',
+    ];
+
     public function __construct(
         private BookIndexer $indexer,
         private GeminiClient $gemini,
@@ -81,19 +93,48 @@ class QuestionGraph
             throw new \RuntimeException('El rango de capítulos o páginas elegido no contiene texto indexado.');
         }
 
-        $selectedTypes = array_values(array_intersect(
-            array_keys(self::QUESTION_TYPES),
-            $config['question_types']
-        ));
-        if ($selectedTypes === []) {
-            throw new \RuntimeException('Selecciona al menos un nodo de tipo de pregunta.');
+        $questionsByType = [];
+        $rawByType = is_array($config['questions_by_type'] ?? null) ? $config['questions_by_type'] : [];
+        if ($rawByType !== []) {
+            $remaining = 30;
+            foreach ($rawByType as $type => $qty) {
+                if (! isset(self::QUESTION_TYPES[$type]) || $remaining <= 0) {
+                    continue;
+                }
+                $count = max(0, min(15, (int) $qty));
+                if ($count <= 0) {
+                    continue;
+                }
+                $count = min($count, $remaining);
+                $questionsByType[$type] = $count;
+                $remaining -= $count;
+            }
         }
 
-        $perType = max(1, min(10, (int) ($config['questions_per_type'] ?? 3)));
-        if (count($selectedTypes) * $perType > 30) {
-            $perType = max(1, (int) floor(30 / count($selectedTypes)));
+        if ($questionsByType !== []) {
+            $selectedTypes = array_keys($questionsByType);
+            $perType = max($questionsByType);
+        } else {
+            $selectedTypes = array_values(array_intersect(
+                array_keys(self::QUESTION_TYPES),
+                $config['question_types'] ?? []
+            ));
+            if ($selectedTypes === []) {
+                throw new \RuntimeException('Selecciona al menos un tipo de pregunta con cantidad mayor a 0.');
+            }
+
+            $perType = max(1, min(10, (int) ($config['questions_per_type'] ?? 3)));
+            if (count($selectedTypes) * $perType > 30) {
+                $perType = max(1, (int) floor(30 / count($selectedTypes)));
+            }
+            foreach ($selectedTypes as $t) {
+                $questionsByType[$t] = $perType;
+            }
         }
 
+        $usageMode = in_array($config['usage_mode'] ?? null, ['virtual_exam', 'physical_exam'], true)
+            ? (string) $config['usage_mode']
+            : 'virtual_exam';
         $groupId = $config['group_id'] ?? $source->group_id;
         $sectionTitles = array_map(fn (object $s): string => (string) $s->title, $slice['sections']);
         $contextExcerpt = $this->boundedContext($slice['chunks'], $slice['text'], 52000);
@@ -106,6 +147,8 @@ class QuestionGraph
                 contextExcerpt: $contextExcerpt,
                 selectedTypes: $selectedTypes,
                 perType: $perType,
+                questionsByType: $questionsByType,
+                usageMode: $usageMode,
                 groupId: $groupId !== null ? (int) $groupId : null,
                 config: $config,
             );
@@ -118,6 +161,8 @@ class QuestionGraph
             contextExcerpt: $contextExcerpt,
             selectedTypes: $selectedTypes,
             perType: $perType,
+            questionsByType: $questionsByType,
+            usageMode: $usageMode,
             groupId: $groupId !== null ? (int) $groupId : null,
             config: $config,
         );
@@ -147,6 +192,8 @@ class QuestionGraph
         string $contextExcerpt,
         array $selectedTypes,
         int $perType,
+        array $questionsByType,
+        string $usageMode,
         ?int $groupId,
         array $config,
     ): array {
@@ -188,6 +235,7 @@ class QuestionGraph
                 'images' => $encodedImages,
                 'question_types' => $selectedTypes,
                 'questions_per_type' => $perType,
+                'questions_by_type' => $questionsByType,
                 'create_scenario' => (bool) ($config['create_scenario'] ?? false),
                 'model_name' => (string) config('exam.gemini_model', 'gemini-2.5-flash'),
             ]);
@@ -258,6 +306,7 @@ class QuestionGraph
             langsmithRunId: $runId,
             langsmithProject: (string) ($payload['langsmith_project'] ?? 'educate-ia'),
             examPlan: $examPlan,
+            usageMode: $usageMode,
         );
 
         $scenarioMaterialId = null;
@@ -306,6 +355,8 @@ class QuestionGraph
         string $contextExcerpt,
         array $selectedTypes,
         int $perType,
+        array $questionsByType,
+        string $usageMode,
         ?int $groupId,
         array $config,
     ): array {
@@ -337,13 +388,14 @@ class QuestionGraph
             ]],
         ];
 
-        $this->executeExamPlannerNode($state, $selectedTypes, $perType);
+        $this->executeExamPlannerNode($state, $selectedTypes, $perType, $questionsByType);
 
         foreach ($selectedTypes as $type) {
             if (count($state['items']) >= 30) {
                 break;
             }
-            $countForNode = min($perType, 30 - count($state['items']));
+            $requestedForType = max(1, (int) ($questionsByType[$type] ?? $perType));
+            $countForNode = min($requestedForType, 30 - count($state['items']));
             if ($type === 'image_choice') {
                 $this->executeImageChoiceNode($state, $countForNode);
             } else {
@@ -398,6 +450,7 @@ class QuestionGraph
             langsmithRunId: null,
             langsmithProject: null,
             examPlan: is_array($state['exam_plan'] ?? null) ? $state['exam_plan'] : null,
+            usageMode: $usageMode,
         );
 
         $scenarioMaterialId = null;
@@ -439,6 +492,7 @@ class QuestionGraph
         ?string $langsmithRunId,
         ?string $langsmithProject,
         ?array $examPlan = null,
+        string $usageMode = 'virtual_exam',
     ): int {
         $referenceDoc = mb_strlen($slice['text']) > 60000
             ? mb_substr($slice['text'], 0, 60000)
@@ -449,6 +503,7 @@ class QuestionGraph
             'group_id' => $groupId,
             'user_id' => $userId,
             'kind' => 'questions',
+            'usage_mode' => $usageMode,
             'title' => $materialTitle,
             'body' => $body,
             'expected' => $expected,
@@ -519,10 +574,10 @@ class QuestionGraph
      * @param  array<string, mixed>  $state
      * @param  list<string>  $selectedTypes
      */
-    private function executeExamPlannerNode(array &$state, array $selectedTypes, int $perType): void
+    private function executeExamPlannerNode(array &$state, array $selectedTypes, int $perType, array $questionsByType = []): void
     {
         $nodesDesc = implode("\n", array_map(
-            fn (string $t): string => "- `{$t}` (".(self::QUESTION_TYPES[$t] ?? $t)."): {$perType} pregunta(s)",
+            fn (string $t): string => "- `{$t}` (".(self::QUESTION_TYPES[$t] ?? $t).'): '.max(1, (int) ($questionsByType[$t] ?? $perType)).' pregunta(s)',
             $selectedTypes
         ));
         $sections = is_array($state['section_titles'] ?? null) ? $state['section_titles'] : [];

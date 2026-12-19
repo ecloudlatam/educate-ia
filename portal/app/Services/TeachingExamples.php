@@ -291,10 +291,8 @@ class TeachingExamples
                 ...$reference,
                 'title' => $title,
                 'syllabus' => $item['syllabus'] ?? '',
-                'scenario_template' => null,
                 'questions_template' => null,
                 'rubric_template' => null,
-                'scenario' => self::content(self::fields('scenario', $id)),
                 'questions' => $item['questions'] ?? '',
                 'rubric' => self::content(self::fields('rubric', $id)),
             ];

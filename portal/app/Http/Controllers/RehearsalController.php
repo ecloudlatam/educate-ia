@@ -42,7 +42,7 @@ class RehearsalController extends Controller
             'demo' => true,
             'exam' => (object) [
                 'title' => 'Prueba de llamada',
-                'scenario' => 'Escucha una pregunta de ejemplo y responde en voz alta. Evita compartir datos personales.',
+                'syllabus' => 'Escucha una pregunta de ejemplo y responde en voz alta. Evita compartir datos personales.',
                 'questions' => json_encode(['¿Qué actividad disfrutas en tu tiempo libre y por qué?'], JSON_THROW_ON_ERROR),
             ],
             'back' => route('practice.show', $token),

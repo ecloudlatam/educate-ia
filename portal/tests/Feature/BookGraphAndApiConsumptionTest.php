@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Academic\ApiConsumptions;
 use App\Filament\Academic\Documents;
+use App\Filament\Academic\QuestionGenerator;
 use App\Filament\Pages\Workspace;
 use App\Models\User;
 use Filament\Facades\Filament;
@@ -215,19 +216,22 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->actingAs($teacher)->get(route('library.image', $firstImage->id))->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->actingAs($outsider)->get(route('library.image', $firstImage->id))->assertNotFound();
 
-        // 2. Teacher executes the Question Graph selecting ONLY Chapter 1 (pages 1-2) and 3 question-type nodes + scenario
+        // 2. Academic executes the Question Generator (physical exam with exact per-type quantities, NO image_choice and NO scenarios!)
         $this->actingAs($teacher);
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
 
-        Livewire::test(Documents::class)
+        Livewire::test(QuestionGenerator::class)
             ->callAction('generateGraph', [
+                'usage_mode' => 'physical_exam',
                 'source_material_id' => $materialId,
                 'section_ids' => [$chapterOne->id],
-                'questions_per_type' => 1,
                 'title' => 'Parcial 1 · Capítulo 1 Célula',
-                'group_id' => $groupId,
-                'question_types' => ['multiple_choice', 'true_false', 'image_choice'],
-                'create_scenario' => true,
+                'qty_multiple_choice' => 1,
+                'qty_true_false' => 1,
+                'qty_open_ended' => 0,
+                'qty_fill_blank' => 0,
+                'qty_matching' => 0,
+                'qty_sequence' => 0,
             ])
             ->assertHasNoActionErrors()
             ->assertSee('Parcial 1 · Capítulo 1 Célula');
@@ -247,23 +251,22 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->where('title', 'Parcial 1 · Capítulo 1 Célula')
             ->first();
         $this->assertNotNull($generatedQuestionnaire);
+        $this->assertSame('physical_exam', $generatedQuestionnaire->usage_mode);
         $this->assertStringContainsString('Mitocondria', $generatedQuestionnaire->body);
-        $this->assertStringContainsString('Seleccione la imagen correcta con una X', $generatedQuestionnaire->body);
-        $this->assertStringContainsString('[X] IMG_1', $generatedQuestionnaire->expected);
+        $this->assertStringContainsString('Verdadero o falso', $generatedQuestionnaire->body);
 
-        $generatedScenario = DB::table('materials')
-            ->where('kind', 'scenario')
-            ->where('title', 'like', 'Escenario · Parcial 1%')
-            ->first();
-        $this->assertNotNull($generatedScenario);
+        // Verify both PDF and Word (.docx) printable downloads work for the physical exam
+        $this->actingAs($teacher)->get(route('library.questionnaire.pdf', ['material' => $generatedQuestionnaire->id]))
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $docxResp = $this->actingAs($teacher)->get(route('library.questionnaire.docx', ['material' => $generatedQuestionnaire->id]))
+            ->assertOk()->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        $this->assertStringStartsWith('PK', $docxResp->getContent());
 
-        // 3. Generated questionnaire + scenario work seamlessly to create an official Evaluation
+        // 3. Generated questionnaire works seamlessly to create an official Evaluation (without scenarios!)
         Livewire::test(Workspace::class)
             ->callAction('createExam', [
-                'group_id' => $groupId,
                 'title' => 'Evaluación Oficial · Capítulo 1',
                 'syllabus' => 'La célula y membrana plasmática',
-                'scenario' => $generatedScenario->body,
                 'questions' => $generatedQuestionnaire->body,
                 'expected' => $generatedQuestionnaire->expected,
                 'document' => $generatedQuestionnaire->document,
@@ -273,8 +276,8 @@ class BookGraphAndApiConsumptionTest extends TestCase
 
         $this->assertDatabaseHas('exams', ['title' => 'Evaluación Oficial · Capítulo 1', 'group_id' => $groupId]);
 
-        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 1 Exam Planner + 4 Gemini nodes = 6 logs)
-        $this->assertDatabaseCount('api_consumptions', 6);
+        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 1 Exam Planner + 2 Gemini nodes = 4 logs)
+        $this->assertDatabaseCount('api_consumptions', 4);
         $this->assertDatabaseHas('api_consumptions', [
             'provider' => 'llamaparse',
             'group_id' => $groupId,
@@ -291,12 +294,8 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'provider' => 'gemini',
             'group_id' => $groupId,
             'user_id' => $teacher->id,
-            'total_tokens' => 790,
+            'total_tokens' => 515,
         ]);
-
-        // Ensure raw base64 bytes were sanitized in the stored request log
-        $visualLog = DB::table('api_consumptions')->where('total_tokens', 790)->sole();
-        $this->assertStringContainsString('base64 imagen omitida en log', (string) $visualLog->request_payload);
 
         Livewire::actingAs($teacher)
             ->test(ApiConsumptions::class)
@@ -404,14 +403,17 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->actingAs($teacher);
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
 
-        Livewire::test(Documents::class)
+        Livewire::test(QuestionGenerator::class)
             ->callAction('generateGraph', [
+                'usage_mode' => 'virtual_exam',
                 'source_material_id' => $materialId,
-                'questions_per_type' => 1,
                 'title' => 'Parcial Termodinámica LangGraph',
-                'group_id' => $groupId,
-                'question_types' => ['sequence'],
-                'create_scenario' => true,
+                'qty_multiple_choice' => 0,
+                'qty_true_false' => 0,
+                'qty_open_ended' => 0,
+                'qty_fill_blank' => 0,
+                'qty_matching' => 0,
+                'qty_sequence' => 1,
             ])
             ->assertHasNoActionErrors()
             ->assertSee('Parcial Termodinámica LangGraph');

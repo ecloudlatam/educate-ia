@@ -14,8 +14,8 @@
 <div id="rehearsal" data-demo="{{ (int)$demo }}" data-questions="{{ $exam->questions }}" data-voice="{{ $voiceUrl ?? route('rehearsal.voice',$exam->id) }}">
     <x-voice-stage :total="count(json_decode($exam->questions))">
         <div id="intro">
-            <h2>{{ $demo ? 'Comprueba el audio' : 'Escenario' }}</h2>
-            <pre>{{ $exam->scenario }}</pre>
+            <h2>{{ $demo ? 'Comprueba el audio' : 'Temario a evaluar' }}</h2>
+            <pre>{{ $exam->syllabus }}</pre>
             <p id="mode"></p>
         </div>
         <div id="turn" hidden>

@@ -10,9 +10,13 @@ use Resend\Client;
 
 class AccountInvitations
 {
-    public function createAccount(array $data, string $role, int $institution): User
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  list<string>|null  $modulePermissions
+     */
+    public function createAccount(array $data, string $role, int $institution, ?array $modulePermissions = null): User
     {
-        return DB::transaction(function () use ($data, $role, $institution): User {
+        return DB::transaction(function () use ($data, $role, $institution, $modulePermissions): User {
             $user = new User;
             $user->forceFill([
                 'name' => $data['name'],
@@ -24,6 +28,12 @@ class AccountInvitations
                 'pending_activation' => $data['pending_activation'] ?? true,
             ])->save();
             $user->assignRole($role);
+            if ($role === 'teacher') {
+                ModulePermissions::syncForAcademic(
+                    $user,
+                    $modulePermissions ?? ModulePermissions::defaultsForAcademic()
+                );
+            }
 
             return $user;
         });
@@ -59,7 +69,7 @@ class AccountInvitations
             app(Client::class)->emails->send([
                 'from' => config('services.resend.from'),
                 'to' => [$recipient->email],
-                'subject' => 'Activa tu cuenta de '.($recipient->role === 'teacher' ? 'docente' : 'representante').' en Educa IA',
+                'subject' => 'Activa tu cuenta de '.($recipient->role === 'teacher' ? 'académico' : 'representante').' en Educa IA',
                 'text' => "Hola {$recipient->name}, usa este enlace para definir tu contraseña. El enlace vence en 24 horas.\n\n".$url,
             ]);
         } catch (\Throwable $exception) {

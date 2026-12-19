@@ -6,15 +6,20 @@ use App\Filament\Pages\MaterialPage;
 
 class Scenarios extends MaterialPage
 {
-    protected static ?string $navigationIcon = 'heroicon-o-squares-2x2';
+    protected static bool $shouldRegisterNavigation = false;
 
     protected static ?string $title = 'Escenarios';
 
-    protected static ?int $navigationSort = 1;
-
     protected const KIND = 'scenario';
+
+    protected const MODE = 'scenario';
 
     protected const LABEL = 'Crear escenario';
 
-    protected const FIELD = 'Contexto de la simulación';
+    protected const FIELD = 'Contexto';
+
+    public static function canAccess(): bool
+    {
+        return false;
+    }
 }

@@ -19,17 +19,18 @@ Route::middleware('auth')->group(function () {
     Route::post('/teachers/{user}', [AdministrationController::class, 'manageTeacher'])->middleware(['can:teachers.manage', 'throttle:15,1'])->name('teachers.manage');
     Route::post('/teachers', [AdministrationController::class, 'teacher'])->middleware('can:teachers.manage')->name('teachers.store');
     Route::post('/logout', [TeacherController::class, 'logout'])->name('logout');
-    Route::post('/students', [TeacherController::class, 'student'])->middleware('can:students.manage')->name('students.store');
-    Route::post('/exams', [TeacherController::class, 'exam'])->middleware('can:exams.manage')->name('exams.store');
-    Route::post('/exams/{exam}/invite', [TeacherController::class, 'invite'])->middleware('can:exams.manage')->name('exams.invite');
-    Route::post('/exams/{exam}/invite/email', [TeacherController::class, 'emailInvitation'])->middleware('throttle:10,1')->middleware('can:exams.manage')->name('exams.email');
-    Route::get('/attempts/report/pdf', [TeacherController::class, 'reportPdf'])->middleware('can:attempts.review')->name('attempts.report.pdf');
-    Route::get('/attempts/{attempt}', [TeacherController::class, 'review'])->middleware('can:attempts.review')->name('attempts.review');
-    Route::get('/attempts/{attempt}/pdf', [TeacherController::class, 'pdf'])->middleware('can:attempts.review')->name('attempts.pdf');
-    Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware('can:attempts.review')->name('attempts.transcript');
-    Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->middleware('can:attempts.review')->name('attempts.grade');
-    Route::get('/biblioteca/imagenes/{image}', [TeacherController::class, 'bookImage'])->name('library.image');
-    Route::get('/biblioteca/cuestionarios/{material}/pdf', [TeacherController::class, 'materialPdf'])->name('library.questionnaire.pdf');
+    Route::post('/students', [TeacherController::class, 'student'])->middleware(['can:students.manage', 'can:module.student_groups'])->name('students.store');
+    Route::post('/exams', [TeacherController::class, 'exam'])->middleware(['can:exams.manage', 'can:module.evaluations'])->name('exams.store');
+    Route::post('/exams/{exam}/invite', [TeacherController::class, 'invite'])->middleware(['can:exams.manage', 'can:module.evaluations'])->name('exams.invite');
+    Route::post('/exams/{exam}/invite/email', [TeacherController::class, 'emailInvitation'])->middleware(['throttle:10,1', 'can:exams.manage', 'can:module.evaluations'])->name('exams.email');
+    Route::get('/attempts/report/pdf', [TeacherController::class, 'reportPdf'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.report.pdf');
+    Route::get('/attempts/{attempt}', [TeacherController::class, 'review'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.review');
+    Route::get('/attempts/{attempt}/pdf', [TeacherController::class, 'pdf'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.pdf');
+    Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.transcript');
+    Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.grade');
+    Route::get('/biblioteca/imagenes/{image}', [TeacherController::class, 'bookImage'])->middleware('can:module.library')->name('library.image');
+    Route::get('/biblioteca/cuestionarios/{material}/pdf', [TeacherController::class, 'materialPdf'])->middleware('can:module.library')->name('library.questionnaire.pdf');
+    Route::get('/biblioteca/cuestionarios/{material}/docx', [TeacherController::class, 'materialDocx'])->middleware('can:module.library')->name('library.questionnaire.docx');
 });
 
 Route::prefix('oral/{token}')->middleware('throttle:oral')->group(function () {
@@ -55,7 +56,7 @@ Route::prefix('practica/{token}/ensayo')->controller(RehearsalController::class)
     Route::post('/voz', 'demoVoice')->middleware('throttle:6,1,practice-demo')->name('practice.demo.voice');
 });
 
-Route::middleware(['auth', 'can:exams.manage'])->prefix('evaluaciones/{exam}/simular')->controller(RehearsalController::class)->group(function () {
+Route::middleware(['auth', 'can:exams.manage', 'can:module.evaluations'])->prefix('evaluaciones/{exam}/simular')->controller(RehearsalController::class)->group(function () {
     Route::get('/', 'show')->name('rehearsal.show');
     Route::post('/voz', 'voice')->middleware('throttle:45,1,rehearsal')->name('rehearsal.voice');
 });

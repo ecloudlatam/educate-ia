@@ -96,8 +96,8 @@
 
         <div id="intro" @if($suspended) hidden @endif>
             <div class="oral-scenario-box">
-                <span class="oral-box-kicker">Escenario</span>
-                <pre>{{ $exam->scenario }}</pre>
+                <span class="oral-box-kicker">Temario a evaluar</span>
+                <pre>{{ $exam->syllabus }}</pre>
             </div>
             <div class="oral-rules-inline">
                 <span class="oral-box-kicker">Antes de activar la cámara</span>

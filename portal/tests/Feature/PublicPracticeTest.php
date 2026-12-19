@@ -41,7 +41,7 @@ class PublicPracticeTest extends TestCase
 
     private function exam(User $user): int
     {
-        return DB::table('exams')->insertGetId(['institution_id' => $user->institution_id, 'user_id' => $user->id, 'title' => 'Biología', 'scenario' => 'Consulta', 'questions' => '["¿Qué es ADN?"]', 'syllabus' => 'Genes', 'rubric' => 'Precisión']);
+        return DB::table('exams')->insertGetId(['institution_id' => $user->institution_id, 'user_id' => $user->id, 'title' => 'Biología', 'questions' => '["¿Qué es ADN?"]', 'syllabus' => 'Genes', 'rubric' => 'Precisión']);
     }
 
     public function test_public_rehearsal_has_no_exam_content_or_attempt_and_requires_active_link(): void
@@ -107,21 +107,19 @@ class PublicPracticeTest extends TestCase
         $id = $this->exam($teacher);
         $this->actingAs($teacher)->get('/docente')->assertOk()->assertDontSee('Registrar estudiante')->assertSee('Biología');
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
-        Livewire::test(Documents::class)->callAction('create', ['title' => 'Cuestionario ADN', 'body' => '¿Qué es ADN?'])->assertHasNoActionErrors()->assertSee('Cuestionario ADN');
+        Livewire::test(\App\Filament\Academic\QuestionGenerator::class)->callAction('create', ['title' => 'Cuestionario ADN', 'usage_mode' => 'virtual_exam', 'body' => '¿Qué es ADN?'])->assertHasNoActionErrors()->assertSee('Cuestionario ADN');
         Livewire::test(Workspace::class)->callAction('publish', ['hours' => 24], ['id' => $id])->assertRedirect();
         $this->actingAs($peer)->get('/docente/links')->assertOk()->assertDontSee('Biología');
-        $this->get('/docente/documents')->assertOk()->assertDontSee('Cuestionario ADN');
+        $this->get('/docente/generador-preguntas')->assertOk()->assertDontSee('Cuestionario ADN');
         $this->actingAs($other)->get('/representante/evaluaciones')->assertOk()->assertDontSee('Biología');
         $this->get('/representante/links')->assertOk()->assertDontSee('Biología');
-        $this->actingAs($rep)->get('/representante')->assertOk()->assertSee('Invitar docente')->assertDontSee('Contraseña inicial');
+        $this->actingAs($rep)->get('/representante')->assertOk()->assertSee('Invitar académico')->assertDontSee('Contraseña inicial');
         $this->get('/representante/links')->assertOk()->assertSee('Biología')->assertSee('Copiar enlace');
         $this->get('/representante/evaluaciones')->assertOk()->assertSee('Biología');
-        $this->get('/representante/documents')->assertOk()->assertSee('Cuestionario ADN');
+        $this->get('/representante/generador-preguntas')->assertOk()->assertSee('Cuestionario ADN');
         Filament::setCurrentPanel(Filament::getPanel('representative'));
-        foreach ([Scenarios::class, Rubrics::class] as $class) {
-            Livewire::test($class)->callAction('create', ['title' => 'Material', 'body' => 'Contenido'])->assertHasNoActionErrors();
-        }
-        Livewire::test(Evaluations::class)->callAction('createExam', ['title' => 'Examen 2', 'syllabus' => 'Temario', 'scenario' => 'Contexto', 'questions' => "Uno\nDos", 'rubric' => 'Puntaje'])->assertHasNoActionErrors()->assertSee('Examen 2');
+        Livewire::test(Rubrics::class)->callAction('create', ['title' => 'Material', 'body' => 'Contenido'])->assertHasNoActionErrors();
+        Livewire::test(Evaluations::class)->callAction('createExam', ['title' => 'Examen 2', 'syllabus' => 'Temario', 'questions' => "Uno\nDos", 'rubric' => 'Puntaje'])->assertHasNoActionErrors()->assertSee('Examen 2');
         $this->assertDatabaseHas('exams', ['user_id' => $rep->id, 'title' => 'Examen 2']);
         Livewire::test(Links::class)->callAction('revoke', [], ['id' => DB::table('practice_links')->sole()->id])->assertSee('Revocado');
     }
@@ -373,7 +371,6 @@ class PublicPracticeTest extends TestCase
             ->callAction('createExam', [
                 'title' => $tpl['title'],
                 'syllabus' => $tpl['syllabus'],
-                'scenario' => $tpl['scenario'],
                 'questions' => $tpl['questions'],
                 'expected' => $tpl['expected'],
                 'document' => $tpl['document'],
@@ -409,17 +406,10 @@ class PublicPracticeTest extends TestCase
         $this->get(route('attempts.pdf', $attemptId))->assertNotFound();
         $this->assertNotEmpty($linkUrl);
 
-        // Representative creates a scenario & rubric -> auto-assigned to General group, visible to ALL teachers
+        // Representative creates a rubric -> auto-assigned to General group, visible to ALL academics
         $this->actingAs($rep);
         Filament::setCurrentPanel(Filament::getPanel('representative'));
-        Livewire::test(\App\Filament\Academic\Scenarios::class)
-            ->callAction('create', [
-                'title' => 'Escenario Institucional General',
-                'body' => 'Caso transversal para toda la institución.',
-                'goal' => 'Demostrar dominio transversal.',
-            ])
-            ->assertHasNoActionErrors();
-        Livewire::test(\App\Filament\Academic\Rubrics::class)
+        Livewire::test(Rubrics::class)
             ->callAction('create', [
                 'title' => 'Rúbrica Institucional General',
                 'body' => 'Rúbrica estándar para toda la institución.',
@@ -428,31 +418,52 @@ class PublicPracticeTest extends TestCase
 
         $generalGroupId = \App\Models\Group::generalIdForInstitution($tenant);
         $this->assertNotNull($generalGroupId);
-        $this->assertDatabaseHas('materials', ['title' => 'Escenario Institucional General', 'group_id' => $generalGroupId]);
         $this->assertDatabaseHas('materials', ['title' => 'Rúbrica Institucional General', 'group_id' => $generalGroupId]);
 
-        // Teacher A creates a group-scoped scenario without selecting a group -> auto-assigned to Contabilidad
+        // Academic A creates a group-scoped rubric without selecting a group -> auto-assigned to Contabilidad
         $this->actingAs($teacherA);
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
-        Livewire::test(\App\Filament\Academic\Scenarios::class)
+        Livewire::test(Rubrics::class)
             ->callAction('create', [
-                'title' => 'Escenario Privado Contabilidad',
-                'body' => 'Solo para docentes de Contabilidad.',
-                'goal' => 'Validar partida doble.',
+                'title' => 'Rúbrica Privada Contabilidad',
+                'body' => 'Solo para académicos de Contabilidad.',
             ])
             ->assertHasNoActionErrors();
-        $this->assertDatabaseHas('materials', ['title' => 'Escenario Privado Contabilidad', 'group_id' => $accountingGroupId]);
+        $this->assertDatabaseHas('materials', ['title' => 'Rúbrica Privada Contabilidad', 'group_id' => $accountingGroupId]);
 
-        // Teacher C (Química) sees General items from Representative, but NEVER Contabilidad items
-        $this->actingAs($teacherC)->get('/docente/scenarios')->assertOk()
-            ->assertSee('Escenario Institucional General')
-            ->assertDontSee('Escenario Privado Contabilidad');
+        // Academic C (Química) sees General items from Representative, but NEVER Contabilidad items
         $this->actingAs($teacherC)->get('/docente/rubrics')->assertOk()
-            ->assertSee('Rúbrica Institucional General');
+            ->assertSee('Rúbrica Institucional General')
+            ->assertDontSee('Rúbrica Privada Contabilidad');
         // Representative has global visibility across General + Contabilidad
-        $this->actingAs($rep)->get('/representante/scenarios')->assertOk()
-            ->assertSee('Escenario Institucional General')
-            ->assertSee('Escenario Privado Contabilidad');
+        $this->actingAs($rep)->get('/representante/rubrics')->assertOk()
+            ->assertSee('Rúbrica Institucional General')
+            ->assertSee('Rúbrica Privada Contabilidad');
+
+        // Module permissions (Spatie): revoking module.library from Teacher C blocks library pages AND PDF/DOCX routes (403)
+        \App\Services\ModulePermissions::syncForAcademic($teacherC, [\App\Services\ModulePermissions::EVALUATIONS]);
+        $this->actingAs($teacherC)->get('/docente/documents')->assertForbidden();
+        $this->actingAs($teacherC)->get('/docente/generador-preguntas')->assertForbidden();
+        $this->actingAs($teacherC)->get('/docente/rubrics')->assertForbidden();
+        $this->actingAs($teacherC)->get('/docente/consumo-api')->assertForbidden();
+        $this->actingAs($teacherC)->get('/docente/grupos-estudiantes')->assertForbidden();
+        $this->actingAs($teacherC)->get('/docente')->assertOk();
+
+        // Student groups roster creation & member verification
+        $this->actingAs($teacherA);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::test(\App\Filament\Academic\StudentGroups::class)
+            ->callAction('createStudentGroup', [
+                'name' => '10mo A · Contabilidad',
+                'description' => 'Estudiantes habilitados',
+                'initial_list' => "0911111111, Ana Pérez\n0922222222; Luis Vega",
+            ])
+            ->assertHasNoActionErrors()
+            ->assertSee('10mo A · Contabilidad');
+
+        $studentGroupId = (int) DB::table('student_groups')->where('name', '10mo A · Contabilidad')->value('id');
+        $this->assertDatabaseHas('student_group_members', ['student_group_id' => $studentGroupId, 'identification' => '0911111111']);
+        $this->assertDatabaseHas('student_group_members', ['student_group_id' => $studentGroupId, 'identification' => '0922222222']);
 
         // Printable questionnaire PDF (Student exam + Teacher key) with structured types
         $matId = DB::table('materials')->insertGetId([
@@ -500,7 +511,45 @@ class PublicPracticeTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $keyPdf->getContent());
         $this->assertStringContainsString('clave-docente.pdf', (string) $keyPdf->headers->get('Content-Disposition'));
 
-        // Teacher C in another group cannot download it
-        $this->actingAs($teacherC)->get(route('library.questionnaire.pdf', ['material' => $matId]))->assertNotFound();
+        // Teacher C has module.library revoked -> blocked with 403 on both PDF and DOCX
+        $this->actingAs($teacherC)->get(route('library.questionnaire.pdf', ['material' => $matId]))->assertForbidden();
+        $this->actingAs($teacherC)->get(route('library.questionnaire.docx', ['material' => $matId]))->assertForbidden();
+    }
+
+    public function test_id_restricted_practice_link_only_allows_students_in_assigned_student_group(): void
+    {
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant);
+        $examId = $this->exam($teacher);
+
+        $studentGroupId = (int) DB::table('student_groups')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $teacher->id,
+            'name' => 'Cohorte Restringida',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('student_group_members')->insert([
+            'student_group_id' => $studentGroupId,
+            'identification' => '0911111111',
+            'name' => 'Ana Pérez',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $restrictedUrl = (new Practices($teacher))->publish($examId, 24, $studentGroupId);
+        $restrictedToken = basename((string) parse_url($restrictedUrl, PHP_URL_PATH));
+
+        config(['exam.ecuador_key' => 'test']);
+        Http::fake([
+            'api.ecuadorapi.com/api/v1/cedulas/0911111111/nombres' => Http::response(['data' => ['id' => '0911111111', 'full_name' => 'Ana Pérez']]),
+        ]);
+
+        // Unauthorized cedula is rejected before starting exam
+        $this->post("/practica/{$restrictedToken}", ['cedula' => '0999999999', 'consent' => '1'])
+            ->assertSessionHasErrors('cedula');
+        // Authorized cedula in student_group_members is allowed
+        $this->post("/practica/{$restrictedToken}", ['cedula' => '0911111111', 'consent' => '1'])
+            ->assertRedirect();
     }
 }

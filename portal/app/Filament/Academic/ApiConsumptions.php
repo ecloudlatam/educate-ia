@@ -4,6 +4,7 @@ namespace App\Filament\Academic;
 
 use App\Models\ApiConsumption;
 use App\Models\User;
+use App\Services\ModulePermissions;
 use App\Services\Practices;
 use Carbon\Carbon;
 use Filament\Actions\Action;
@@ -46,8 +47,14 @@ class ApiConsumptions extends Page implements HasTable
     {
         $panel = Filament::getCurrentPanel();
         $user = Filament::auth()->user();
+        if (! $panel || ! $user || ! $user->canAccessPanel($panel)) {
+            return false;
+        }
+        if ($user->role === 'teacher') {
+            return $user->can(ModulePermissions::MONITORING);
+        }
 
-        return (bool) ($panel && $user && $user->canAccessPanel($panel));
+        return true;
     }
 
     protected function getHeaderActions(): array

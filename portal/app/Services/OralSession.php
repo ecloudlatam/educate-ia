@@ -25,7 +25,7 @@ class OralSession
             $exam = DB::table('exams')->find($id);
             $payload = $exam->branch_id ? ['branch_id' => $exam->branch_id] : ['exam' => [
                 'key' => substr(hash_hmac('sha256', "exam:{$exam->institution_id}:{$id}", config('app.key')), 0, 32),
-                'scenario' => $exam->scenario, 'syllabus' => $exam->syllabus, 'rubric' => $exam->rubric,
+                'scenario' => '', 'syllabus' => $exam->syllabus, 'rubric' => $exam->rubric,
                 'questions' => json_decode($exam->questions, true),
                 'expected' => filled($exam->expected) ? preg_split('/\R/u', trim($exam->expected)) : [],
                 'document' => $exam->document ?: $exam->syllabus, 'knowledge_id' => $exam->knowledge_id,

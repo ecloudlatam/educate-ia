@@ -127,6 +127,7 @@ class QuestionGraphState(TypedDict, total=False):
     images: list[dict[str, Any]]
     question_types: list[str]
     questions_per_type: int
+    questions_by_type: dict[str, int]
     create_scenario: bool
     model_name: str
     exam_plan: dict[str, Any] | None
@@ -314,17 +315,37 @@ def _format_plan_directive(state: QuestionGraphState, qtype: str) -> str:
 
 async def index_slice(state: QuestionGraphState) -> dict[str, Any]:
     """Nodo 0 (PageIndex Context): limpia preliminares editoriales y normaliza el recorte del libro."""
-    selected = [
-        qtype
-        for qtype in (state.get("question_types") or ["multiple_choice", "open_ended", "true_false"])
-        if qtype in QUESTION_TYPE_LABELS
-    ]
-    if not selected:
-        selected = ["multiple_choice"]
+    raw_by_type = state.get("questions_by_type") or {}
+    questions_by_type: dict[str, int] = {}
 
-    per_type = max(1, min(10, int(state.get("questions_per_type") or 2)))
-    if len(selected) * per_type > 30:
-        per_type = max(1, 30 // len(selected))
+    if isinstance(raw_by_type, dict) and raw_by_type:
+        remaining = 30
+        for qtype, raw_qty in raw_by_type.items():
+            if qtype not in QUESTION_TYPE_LABELS or remaining <= 0:
+                continue
+            qty = max(0, min(15, int(raw_qty or 0)))
+            if qty <= 0:
+                continue
+            qty = min(qty, remaining)
+            questions_by_type[qtype] = qty
+            remaining -= qty
+
+    if questions_by_type:
+        selected = list(questions_by_type.keys())
+        per_type = max(1, max(questions_by_type.values()))
+    else:
+        selected = [
+            qtype
+            for qtype in (state.get("question_types") or ["multiple_choice", "open_ended", "true_false"])
+            if qtype in QUESTION_TYPE_LABELS
+        ]
+        if not selected:
+            selected = ["multiple_choice"]
+
+        per_type = max(1, min(10, int(state.get("questions_per_type") or 2)))
+        if len(selected) * per_type > 30:
+            per_type = max(1, 30 // len(selected))
+        questions_by_type = {qtype: per_type for qtype in selected}
 
     page_start = int(state.get("page_start") or 1)
     page_end = max(page_start, int(state.get("page_end") or page_start))
@@ -346,6 +367,7 @@ async def index_slice(state: QuestionGraphState) -> dict[str, Any]:
         "images": images,
         "question_types": selected,
         "questions_per_type": per_type,
+        "questions_by_type": questions_by_type,
         "model_name": state.get("model_name") or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash",
         "langsmith_run_id": run_id,
         "traces": [
@@ -371,12 +393,13 @@ async def plan_exam(state: QuestionGraphState) -> dict[str, Any]:
     page_end = int(state.get("page_end") or page_start)
     selected = list(state.get("question_types") or ["multiple_choice"])
     per_type = max(1, int(state.get("questions_per_type") or 2))
+    by_type = state.get("questions_by_type") or {}
     sections = state.get("section_titles") or []
     excerpt, _ = _clean_and_sample_excerpt(state.get("context_excerpt") or "", 36000)
     run_id = _current_run_id() or state.get("langsmith_run_id")
 
     nodes_desc = "\n".join(
-        f"- `{qtype}` ({QUESTION_TYPE_LABELS.get(qtype, qtype)}): {per_type} pregunta(s)"
+        f"- `{qtype}` ({QUESTION_TYPE_LABELS.get(qtype, qtype)}): {max(1, int(by_type.get(qtype, per_type)))} pregunta(s)"
         for qtype in selected
     )
     sections_line = ", ".join(sections[:12]) if sections else f"Páginas {page_start}–{page_end}"
@@ -541,7 +564,8 @@ def _type_instructions(qtype: str, count: int = 2) -> str:
 
 async def _run_text_node(state: QuestionGraphState, qtype: str) -> dict[str, Any]:
     label = QUESTION_TYPE_LABELS[qtype]
-    count = max(1, int(state.get("questions_per_type") or 2))
+    by_type = state.get("questions_by_type") or {}
+    count = max(1, int(by_type.get(qtype) or state.get("questions_per_type") or 2))
     model_name = state.get("model_name") or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     source_title = state.get("source_title") or "Documento académico"
     page_start = int(state.get("page_start") or 1)
