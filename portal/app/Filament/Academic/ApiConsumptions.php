@@ -123,7 +123,7 @@ MERMAID;
         return new HtmlString(
             '<div class="space-y-4 text-sm">'
             .'<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 p-3 dark:bg-gray-800">'
-            .'<div><strong>Grafo registrado en <code>langgraph.json</code>:</strong> <code>educa_question_graph</code> (<code>./agents/question_graph.py:graph</code>)</div>'
+            .'<div><strong>Grafo registrado en <code>langgraph.json</code>:</strong> <code>educa_question_graph</code> (<code>./agents/app/graphs/questions/graph.py:graph</code>)</div>'
             .$badge
             .'</div>'
             .'<div class="rounded-lg border border-gray-200 p-3 text-xs text-gray-700 dark:border-gray-700 dark:text-gray-300">'

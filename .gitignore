@@ -39,3 +39,4 @@ __pycache__/
 .langgraph_api/
 /portal/public/css/filament/
 /portal/public/js/filament/
+/cuestionarios/

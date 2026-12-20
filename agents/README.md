@@ -19,9 +19,20 @@ Si ya hay un `ELEVENLABS_AGENT_ID`, el comando **actualiza** el agente base, la 
 - Las soluciones esperadas y la rúbrica se usan como criterios privados del análisis posterior. El portal importa las intervenciones según sus marcas de tiempo y presenta una nota sugerida al docente. Revisa el documento para evitar incluir datos privados o claves dentro del texto consultable.
 - La herramienta de cliente `confirmar_respuesta` recibe el número de pregunta. El portal comprueba el turno y la sesión. El navegador comunica el vencimiento sin cerrar la conexión. Una interrupción de red puede requerir una nueva conexión al siguiente turno.
 
+## Arquitectura del servicio
+
+El servicio sigue una arquitectura por capas dentro de `app/`:
+
+- `app/api/`: routers HTTP (`oral.py`, `questions.py`).
+- `app/core/`: configuración de entorno (`config.py`) y autenticación HMAC (`auth.py`).
+- `app/domain/`: modelos Pydantic y estado de LangGraph (`oral.py`, `questions.py`).
+- `app/graphs/questions/`: topología del grafo (`graph.py`), prompts (`prompts.py`), filtro editorial (`sanitizer.py`) y nodos especializados (`nodes/`).
+- `app/infrastructure/`: clientes externos (`elevenlabs.py`, `llm.py`).
+- `main.py`: punto de entrada ASGI para `uvicorn main:app` (Docker/Railway).
+
 ## LangGraph y LangSmith Studio
 
-El grafo de generación de preguntas por capítulos (`educa_question_graph`) está definido en [question_graph.py](question_graph.py) y registrado en [langgraph.json](langgraph.json) (y en el `langgraph.json` de la raíz).
+El grafo de generación de preguntas por capítulos (`educa_question_graph`) está definido en [app/graphs/questions/graph.py](app/graphs/questions/graph.py) y registrado en [langgraph.json](langgraph.json) (y en el `langgraph.json` de la raíz).
 
 1. Configura `GEMINI_API_KEY`, `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` y `LANGSMITH_PROJECT=educate-ia` en `agents/.env`.
 2. Para abrir e inspeccionar visualmente todos los nodos y estados del grafo en **LangSmith / LangGraph Studio**, instala el CLI y levanta el servidor de desarrollo:
@@ -34,4 +45,6 @@ pip install -U -r requirements-dev.txt
 langgraph dev
 ```
 
-Esto levanta el servidor local en `http://127.0.0.1:2024` y abre **LangSmith Studio** mostrando el nodo `index_slice`, la bifurcación paralela a los 7 nodos por tipo de pregunta (`node_multiple_choice`, `node_open_ended`, `node_true_false`, `node_fill_blank`, `node_matching`, `node_sequence`, `node_image_choice`), `join_questions`, `node_scenario` y `compile_material`.
+Esto levanta el servidor local en `http://127.0.0.1:2024` y abre **LangSmith Studio** mostrando el nodo `index_slice`, el coordinador `plan_exam`, la bifurcación paralela a los 7 nodos por tipo de pregunta (`node_multiple_choice`, `node_open_ended`, `node_true_false`, `node_fill_blank`, `node_matching`, `node_sequence`, `node_image_choice`), `join_questions`, el bucle de refinamiento (`evaluate_quality` ↔ `refine_questions`), `node_scenario` y `compile_material`.
+
+En runtime HTTP (`POST /graph/questions`), el grafo mantiene estado por hilo (`thread_id`) mediante `MemorySaver`, consultable en `GET /graph/threads/{thread_id}`.

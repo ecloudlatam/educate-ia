@@ -2,7 +2,7 @@
   "$schema": "https://langgra.ph/schema.json",
   "dependencies": ["./agents"],
   "graphs": {
-    "educa_question_graph": "./agents/question_graph.py:graph"
+    "educa_question_graph": "./agents/app/graphs/questions/graph.py:graph"
   },
   "env": "./agents/.env",
   "python_version": "3.12"

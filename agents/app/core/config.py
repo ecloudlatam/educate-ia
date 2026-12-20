@@ -1,0 +1,44 @@
+import os
+
+from fastapi import HTTPException
+
+
+def get_internal_api_token() -> str:
+    return os.environ.get("INTERNAL_API_TOKEN", "")
+
+
+def get_elevenlabs_api_key() -> str:
+    key = os.environ.get("ELEVENLABS_API_KEY")
+    if not key:
+        raise HTTPException(503, "Configura ELEVENLABS_API_KEY en el servicio agents")
+    return key
+
+
+def get_elevenlabs_agent_id() -> str:
+    value = os.getenv("ELEVENLABS_AGENT_ID")
+    if not value:
+        raise HTTPException(503, "Configura ELEVENLABS_AGENT_ID en agents")
+    return value
+
+
+def get_optional_elevenlabs_agent_id() -> str | None:
+    return os.getenv("ELEVENLABS_AGENT_ID") or None
+
+
+def get_gemini_api_key() -> str:
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        raise RuntimeError("Configura GEMINI_API_KEY en el servicio agents para ejecutar LangGraph.")
+    return api_key
+
+
+def get_default_gemini_model() -> str:
+    return os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
+
+
+def get_langsmith_settings() -> dict[str, str | bool]:
+    return {
+        "langsmith_project": os.getenv("LANGSMITH_PROJECT") or "educate-ia",
+        "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
+        and bool(os.getenv("LANGSMITH_API_KEY")),
+    }
