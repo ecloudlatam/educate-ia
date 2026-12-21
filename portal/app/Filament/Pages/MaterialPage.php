@@ -113,7 +113,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
                 ->description(function (Material $record) use ($isDocumentsOnly): string {
                     if ($record->parse_job) {
-                        return 'Procesando extracción en LlamaCloud…';
+                        return 'Extrayendo e interpretando páginas…';
                     }
                     if ($isDocumentsOnly) {
                         $meta = [];
@@ -279,7 +279,9 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->action(fn (Material $record) => $this->refreshDocument((int) $record->id)),
 
                 Tables\Actions\Action::make('reindexSections')
-                    ->label('Re-indexar índice')
+                    ->label('Reconstruir índice')
+                    ->requiresConfirmation()
+                    ->modalDescription('Las páginas sin análisis guardado se enviarán a Gemini y pueden generar costos.')
                     ->icon('heroicon-o-funnel')
                     ->color('info')
                     ->visible(fn (Material $record) => $isDocumentsOnly && empty($record->parse_job) && ((int) $record->page_count > 0 || filled($record->document)))
@@ -287,7 +289,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         $summary = app(BookIndexer::class)->reindexFromStoredChunks((int) $record->id);
                         Notification::make()
                             ->success()
-                            ->title("Índice reconstruido ({$summary['sections_count']} secciones · 0 créditos)")
+                            ->title("Índice reconstruido ({$summary['sections_count']} secciones)")
                             ->send();
                     }),
 
@@ -355,6 +357,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return new HtmlString(view('filament.material-preview', [
             'record' => $record,
             'isDocuments' => $isQuestionKind,
+            'hasReader' => static::MODE === 'documents' && app(BookIndexer::class)->hasAnalysis((int) $record->id),
             'items' => $items,
             'sections' => $sections,
             'images' => $images,
@@ -385,7 +388,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             ->required(),
                         FileUpload::make('file')
                             ->label('TXT, PDF o DOCX (hasta 150 MB)')
-                            ->helperText('Los PDF y DOCX se indexan automáticamente por capítulos y páginas en LlamaCloud.')
+                            ->helperText('LlamaCloud extrae el contenido de los PDF y DOCX. Gemini interpreta cada página para construir el índice.')
                             ->acceptedFileTypes([
                                 'text/plain',
                                 'application/pdf',
@@ -406,7 +409,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                                 'group_id' => $groupId,
                             ]);
                         } catch (\Throwable) {
-                            Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración de LlamaCloud.')->send();
+                            Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración del servicio de ingesta.')->send();
 
                             return;
                         }

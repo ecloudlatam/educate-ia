@@ -4,6 +4,7 @@ services:
     env_file: .env
     environment:
       APP_URL: http://localhost:8080
+      INGESTION_URL: http://ingestion:8000
       AGENTS_URL: http://agents:8000
       VISION_URL: http://vision:8000
       DB_CONNECTION: pgsql
@@ -15,6 +16,22 @@ services:
     networks: [default, services]
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - references:/app/storage/app/private
+    depends_on:
+      ingestion:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+  ingestion:
+    build: ../ingestion
+    env_file: ../ingestion/.env
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: educa
+      DB_USERNAME: educa
+      DB_PASSWORD: ${LOCAL_DB_PASSWORD:?Define LOCAL_DB_PASSWORD en portal/.env}
     volumes:
       - references:/app/storage/app/private
     depends_on:

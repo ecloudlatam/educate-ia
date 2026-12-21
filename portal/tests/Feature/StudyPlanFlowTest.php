@@ -16,6 +16,7 @@ use Tests\TestCase;
 class StudyPlanFlowTest extends TestCase
 {
     use RefreshDatabase;
+    use \Tests\WithIngestion;
 
     public function test_representative_can_create_study_plan_chat_refute_and_generate_erca(): void
     {
