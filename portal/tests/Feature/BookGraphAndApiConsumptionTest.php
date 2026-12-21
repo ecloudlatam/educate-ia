@@ -478,21 +478,32 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->fakePageDecisions([['skip', ''], ['chapter', 'Lengua y Cultura'], ['continue', '']]);
         app(\App\Services\BookIndexer::class)->indexPages($id, [
             ['page' => 13, 'markdown' => 'Índice impreso Lengua y Cultura'],
-            ['page' => 14, 'markdown' => "**12.** **Elabora** el castellano con *énfasis* <script>alert(1)</script>\n* **a)** **Agrupen** los folletos", 'footer' => '12'],
-            ['page' => 15, 'markdown' => 'Compara dos dialectos. 2 * 3 = 6', 'footer' => 'Editorial'],
+            ['page' => 14, 'markdown' => "## Escritura creativa\n\n**12.** **Elabora** el castellano con *énfasis* <script>alert(1)</script><img src=x onerror=alert(1)>\n\n* **a)** **Agrupen** los folletos\n\n<table><tr><td onclick=\"alert(1)\">¿Qué personajes participan en castellano?</td><td></td></tr></table>", 'footer' => '12'],
+            ['page' => 15, 'markdown' => "Compara dos dialectos. 2 * 3 = 6\n\n| Dialecto | Región |\n| --- | --- |\n| Costeño | Costa |", 'footer' => 'Editorial'],
         ]);
         $url = route('library.reader', $id);
         $this->actingAs($teacher)->get($url.'?q=castellano')->assertOk()
             ->assertSee('Pág. 14 del archivo')->assertSee('pie · 12')
-            ->assertSee('12. Elabora el ')
-            ->assertSee('<mark>castellano</mark>', false)->assertDontSee('<script>', false)
-            ->assertSee('con énfasis')
-            ->assertSee('• a) Agrupen los folletos')
+            ->assertSee('<h2>Escritura creativa</h2>', false)
+            ->assertSee('<strong>12.</strong> <strong>Elabora</strong> el <mark>castellano</mark> con <em>énfasis</em>', false)
+            ->assertSee('<li><strong>a)</strong> <strong>Agrupen</strong> los folletos</li>', false)
+            ->assertSee('<div class="table-wrap"><table><tbody><tr><td>¿Qué personajes participan en <mark>castellano</mark>?</td><td></td></tr></tbody></table></div>', false)
+            ->assertDontSee('<script>', false)
+            ->assertDontSee('onerror=', false)
+            ->assertDontSee('onclick=', false)
             ->assertDontSee('**')
-            ->assertDontSee('*énfasis*')
+            ->assertDontSee('## Escritura')
             ->assertSee('Siguiente');
         $this->get($url.'?q=Lengua')->assertSee('1 página encontrada');
-        $this->get($url.'?page=15')->assertSee('dialectos')->assertSee('2 * 3 = 6')->assertDontSee('Número impreso');
+        $this->get($url.'?q=personajes')->assertOk()
+            ->assertSee('1 página encontrada')
+            ->assertDontSee('<table><tr><td>');
+        $this->get($url.'?page=15')->assertOk()
+            ->assertSee('dialectos')
+            ->assertSee('2 * 3 = 6')
+            ->assertSee('<th>Dialecto</th>', false)
+            ->assertSee('<td>Costeño</td>', false)
+            ->assertDontSee('Número impreso');
         $this->get($url.'?page=77')->assertNotFound();
         $this->actingAs($outsider)->get($url)->assertNotFound();
     }

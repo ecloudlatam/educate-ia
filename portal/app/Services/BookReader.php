@@ -2,11 +2,21 @@
 
 namespace App\Services;
 
+use DOMDocument;
+use DOMText;
+use DOMXPath;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use League\CommonMark\GithubFlavoredMarkdownConverter;
+use Symfony\Component\HtmlSanitizer\HtmlSanitizer;
+use Symfony\Component\HtmlSanitizer\HtmlSanitizerConfig;
 
 final class BookReader
 {
+    private ?GithubFlavoredMarkdownConverter $markdown = null;
+
+    private ?HtmlSanitizer $sanitizer = null;
+
     public function read(int $id, string $query, ?int $page, int $offset): array
     {
         $rows = DB::table('book_page_analyses')->where('material_id', $id)
@@ -51,7 +61,7 @@ final class BookReader
         return compact('page', 'sections', 'hits', 'total', 'query', 'offset', 'path') + [
             'previous' => $pages[$position-1] ?? null, 'next' => $pages[$position+1] ?? null,
             'printed' => $this->printed($analysis),
-            'segments' => $this->segments($current->markdown, $analysis),
+            'segments' => $this->segments($current->markdown, $analysis, renderHtml: true, query: $query),
         ];
     }
 
@@ -62,28 +72,179 @@ final class BookReader
         return preg_match('/^[1-9][0-9]{0,4}$/D', $footer) ? $footer : null;
     }
 
-    private function segments(string $markdown, array $analysis): array
+    private function segments(string $markdown, array $analysis, bool $renderHtml = false, string $query = ''): array
     {
         $lines = preg_split('/\R/u', $markdown);
         $parts = $analysis['segments'];
         foreach ($parts as $i => $part) {
             $end = $parts[$i+1]['start'] ?? count($lines)+1;
             $raw = implode("\n", array_slice($lines, $part['start']-1, $end-$part['start']));
-            $parts[$i]['text'] = $this->cleanText($raw);
-            $parts[$i]['title'] = $this->cleanText((string) ($part['title'] ?? ''));
-            $parts[$i]['topic'] = $this->cleanText((string) ($part['topic'] ?? ''));
+            $parts[$i]['text'] = $this->plainText($raw);
+            $parts[$i]['title'] = $this->plainText((string) ($part['title'] ?? ''));
+            $parts[$i]['topic'] = $this->plainText((string) ($part['topic'] ?? ''));
+            if ($renderHtml) {
+                $parts[$i]['html'] = $this->renderHtml($raw, $part['action'] === 'skip' ? '' : $query);
+            }
         }
 
         return $parts;
     }
 
-    private function cleanText(string $text): string
+    private function renderHtml(string $markdown, string $query = ''): string
     {
+        if (trim($markdown) === '') {
+            return '';
+        }
+
+        $converted = (string) $this->markdownConverter()->convert($markdown)->getContent();
+        $sanitized = $this->htmlSanitizer()->sanitize($converted);
+
+        return $this->postProcessHtml($sanitized, $query);
+    }
+
+    private function markdownConverter(): GithubFlavoredMarkdownConverter
+    {
+        return $this->markdown ??= new GithubFlavoredMarkdownConverter([
+            'html_input' => 'allow',
+            'allow_unsafe_links' => false,
+            'renderer' => ['soft_break' => "<br>\n"],
+        ]);
+    }
+
+    private function htmlSanitizer(): HtmlSanitizer
+    {
+        if ($this->sanitizer !== null) {
+            return $this->sanitizer;
+        }
+
+        $config = (new HtmlSanitizerConfig())
+            ->withMaxInputLength(500_000)
+            ->dropElement('script')
+            ->dropElement('style')
+            ->allowElement('p')
+            ->allowElement('br')
+            ->allowElement('hr')
+            ->allowElement('blockquote')
+            ->allowElement('pre')
+            ->allowElement('code')
+            ->allowElement('h1')
+            ->allowElement('h2')
+            ->allowElement('h3')
+            ->allowElement('h4')
+            ->allowElement('h5')
+            ->allowElement('h6')
+            ->allowElement('strong')
+            ->allowElement('b')
+            ->allowElement('em')
+            ->allowElement('i')
+            ->allowElement('u')
+            ->allowElement('s')
+            ->allowElement('del')
+            ->allowElement('sup')
+            ->allowElement('sub')
+            ->allowElement('ul')
+            ->allowElement('ol', ['start'])
+            ->allowElement('li')
+            ->allowElement('dl')
+            ->allowElement('dt')
+            ->allowElement('dd')
+            ->allowElement('table')
+            ->allowElement('thead')
+            ->allowElement('tbody')
+            ->allowElement('tfoot')
+            ->allowElement('tr')
+            ->allowElement('th', ['colspan', 'rowspan', 'scope'])
+            ->allowElement('td', ['colspan', 'rowspan'])
+            ->allowElement('caption')
+            ->allowElement('a', ['href', 'title'])
+            ->allowLinkSchemes(['http', 'https', 'mailto'])
+            ->forceAttribute('a', 'rel', 'noopener noreferrer')
+            ->forceAttribute('a', 'target', '_blank');
+
+        return $this->sanitizer = new HtmlSanitizer($config);
+    }
+
+    private function postProcessHtml(string $html, string $query): string
+    {
+        if (trim($html) === '') {
+            return '';
+        }
+
+        $previous = libxml_use_internal_errors(true);
+        $dom = new DOMDocument('1.0', 'UTF-8');
+        $dom->loadHTML(
+            '<!doctype html><html><head><meta charset="utf-8"></head><body>'.$html.'</body></html>',
+            LIBXML_NOERROR | LIBXML_NOWARNING
+        );
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if (!$body) {
+            return $html;
+        }
+
+        $tables = [];
+        foreach ($dom->getElementsByTagName('table') as $table) {
+            $tables[] = $table;
+        }
+        foreach ($tables as $table) {
+            $wrapper = $dom->createElement('div');
+            $wrapper->setAttribute('class', 'table-wrap');
+            $table->parentNode?->insertBefore($wrapper, $table);
+            $wrapper->appendChild($table);
+        }
+
+        if ($query !== '') {
+            $xpath = new DOMXPath($dom);
+            $textNodes = [];
+            foreach ($xpath->query('.//text()', $body) ?: [] as $node) {
+                if ($node instanceof DOMText && $node->parentNode?->nodeName !== 'mark') {
+                    $textNodes[] = $node;
+                }
+            }
+            $pattern = '/('.preg_quote($query, '/').')/iu';
+            foreach ($textNodes as $node) {
+                $parts = preg_split($pattern, $node->nodeValue, -1, PREG_SPLIT_DELIM_CAPTURE);
+                if (!is_array($parts) || count($parts) <= 1) {
+                    continue;
+                }
+                $fragment = $dom->createDocumentFragment();
+                foreach ($parts as $idx => $piece) {
+                    if ($piece === '') {
+                        continue;
+                    }
+                    if ($idx % 2 === 1) {
+                        $mark = $dom->createElement('mark');
+                        $mark->appendChild($dom->createTextNode($piece));
+                        $fragment->appendChild($mark);
+                    } else {
+                        $fragment->appendChild($dom->createTextNode($piece));
+                    }
+                }
+                $node->parentNode?->replaceChild($fragment, $node);
+            }
+        }
+
+        $output = '';
+        foreach ($body->childNodes as $child) {
+            $output .= $dom->saveHTML($child);
+        }
+
+        return $output;
+    }
+
+    private function plainText(string $text): string
+    {
+        $text = preg_replace('/<(?:br|\/(?:td|th|tr|p|li|div|h[1-6]))\b[^>]*>/iu', ' ', $text) ?? $text;
+        $text = strip_tags($text);
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = preg_replace('/^[ \t]*#{1,6}[ \t]+/mu', '', $text) ?? $text;
         $text = preg_replace('/\*{2,3}(.+?)\*{2,3}/u', '$1', $text) ?? $text;
         $text = preg_replace('/(?<![\p{L}\p{N}*])\*(?!\s)([^\n*]+?)(?<!\s)\*(?![\p{L}\p{N}*])/u', '$1', $text) ?? $text;
-        $text = preg_replace('/^([ \t]*)\*[ \t]+/mu', '$1• ', $text) ?? $text;
         $text = preg_replace('/\*{2,}/u', '', $text) ?? $text;
+        $text = preg_replace('/[ \t]+/u', ' ', $text) ?? $text;
 
-        return $text;
+        return trim($text);
     }
 }

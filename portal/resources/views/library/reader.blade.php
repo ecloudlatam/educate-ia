@@ -16,6 +16,19 @@
         aside a:hover,aside a[aria-current]{background:#d9eee8}aside a.sub{padding-left:1.6rem;font-size:.94rem}
         h2{font-size:1rem}h3{font-size:1.08rem;margin:0}nav{justify-content:space-between}section{border-top:1px solid #dae4e0;padding:1.2rem 0;overflow-wrap:anywhere}
         section:target{border-left:3px solid #148270;padding-left:1rem}mark{background:#ffeb99}p{white-space:pre-wrap;font:1.1rem/1.75 Georgia,serif}
+        .reader-body{font:1.08rem/1.75 Georgia,serif;margin-top:.8rem}
+        .reader-body p{margin:.75rem 0;white-space:normal}
+        .reader-body h1,.reader-body h2,.reader-body h3,.reader-body h4,.reader-body h5,.reader-body h6{font-family:system-ui,sans-serif;color:#123c40;line-height:1.35;margin:1.15rem 0 .45rem}
+        .reader-body h1{font-size:1.25rem}.reader-body h2{font-size:1.14rem}.reader-body h3{font-size:1.04rem}.reader-body h4,.reader-body h5,.reader-body h6{font-size:.98rem}
+        .reader-body ul,.reader-body ol{margin:.65rem 0;padding-left:1.5rem}.reader-body li{margin:.35rem 0}
+        .reader-body blockquote{margin:.9rem 0;padding:.5rem 1rem;border-left:3px solid #148270;background:#f6faf8;color:#27444b}
+        .reader-body hr{border:0;border-top:1px solid #dae4e0;margin:1.1rem 0}
+        .reader-body .table-wrap{overflow-x:auto;margin:1rem 0}
+        .reader-body table{width:100%;border-collapse:collapse;font:.96rem/1.55 system-ui,sans-serif;background:#fff}
+        .reader-body th,.reader-body td{border:1px solid #c9d9d3;padding:.6rem .8rem;text-align:left;vertical-align:top}
+        .reader-body th{background:#edf5f2;color:#123c40;font-weight:650}
+        .reader-body tr:nth-child(even) td{background:#fafcfb}
+        .reader-body td:empty{min-width:10rem;height:2.4rem}
         .meta{color:#516874;font-size:.85rem;margin:.8rem 0}.muted{color:#60727a}summary{cursor:pointer}
         @media(max-width:760px){main{display:block}aside{position:static;max-height:36vh;margin-bottom:1rem}}
     </style>
@@ -73,12 +86,12 @@
         @forelse($segments as $segment)
             <section id="line-{{ $segment['start'] }}">
                 @if($segment['action'] === 'skip')
-                    <details class="muted"><summary>Contenido fuera de la búsqueda · {{ $segment['kind'] }}</summary><p>{{ $segment['text'] }}</p></details>
+                    <details class="muted"><summary>Contenido fuera de la búsqueda · {{ $segment['kind'] }}</summary><div class="reader-body">{!! $segment['html'] !!}</div></details>
                 @else
                     <small>{!! $highlight($segment['kind']) !!}</small>
                     <h3>{!! $highlight($segment['title'] ?: $segment['topic']) !!}</h3>
                     @if($segment['title'] && $segment['topic'] !== $segment['title'])<div class="meta">{!! $highlight($segment['topic']) !!}</div>@endif
-                    <p>{!! $highlight($segment['text']) !!}</p>
+                    <div class="reader-body">{!! $segment['html'] !!}</div>
                 @endif
             </section>
         @empty
