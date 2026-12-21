@@ -148,4 +148,42 @@ if ($mineruDone['result']['page_count'] !== 1
     || ! str_contains((string) $analysisRow->markdown, '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>')) {
     throw new RuntimeException('Extracción MinerU incompleta');
 }
+
+// End-to-end Python MinerU microservice smoke test (POST /parse -> GET /parse/{job_id} -> GET /assets/...)
+$pyHttp = new Factory();
+$pyHttp->preventStrayRequests();
+$pyPng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+$pyHttp->fake([
+    'generativelanguage.googleapis.com/*' => $pyHttp->sequence()->push(decision([[1, 'chapter', 'Escritura creativa']])),
+    'mineru.local:8000/parse' => $pyHttp->response(['job_id' => 'abcdef1234567890', 'short_id' => 'doc123', 'tier' => 'standard', 'status' => 'pending']),
+    'mineru.local:8000/parse/abcdef1234567890' => $pyHttp->sequence()
+        ->push(['job_id' => 'abcdef1234567890', 'status' => 'running', 'pages' => [], 'images' => []])
+        ->push([
+            'job_id' => 'abcdef1234567890',
+            'status' => 'done',
+            'page_count' => 1,
+            'pages' => [['page' => 1, 'markdown' => "## Escritura creativa\n\n![Figura](images/p1-b3.png)", 'header' => '', 'footer' => '']],
+            'images' => [['filename' => 'p1-b3.png', 'page_number' => 1, 'caption' => 'Figura', 'mime_type' => 'image/png', 'asset_path' => '/assets/abcdef1234567890/p1-b3.png']],
+        ]),
+    'mineru.local:8000/assets/abcdef1234567890/p1-b3.png' => $pyHttp->response($pyPng, 200, ['Content-Type' => 'image/png']),
+]);
+$pyApi = new Api($conn, $pyHttp, '', $mineruStorage, new Ingestion\PageInterpreter($pyHttp, 'test', 'test'), '', 'https://mineru.net/api/v4', 'http://mineru.local:8000', 'internal-secret');
+$pyUpload = $pyApi->handle('upload', ['tier' => 'standard', 'extract_images' => true], $file);
+if ($pyUpload['result']['parse_job'] !== 'mineru-py:abcdef1234567890') {
+    throw new RuntimeException('Fallo en subida al servicio Python MinerU');
+}
+$conn->table('materials')->insert([
+    'id' => 3,
+    'parse_job' => $pyUpload['result']['parse_job'],
+    'parse_options' => $pyUpload['result']['parse_options'],
+]);
+$pyTask = ['materialId' => 3, 'job' => 'mineru-py:abcdef1234567890'];
+if ($pyApi->handle('result', $pyTask)['result'] !== null) {
+    throw new RuntimeException('Estado pendiente del servicio Python MinerU no reconocido');
+}
+$pyDone = $pyApi->handle('result', $pyTask);
+$pyImg = $conn->table('book_images')->where('material_id', 3)->first();
+if ($pyDone['result']['page_count'] !== 1 || $pyDone['result']['images_count'] !== 1 || ! $pyImg || $pyImg->filename !== 'p1-b3.png') {
+    throw new RuntimeException('Extracción del servicio Python MinerU incompleta');
+}
 echo "OK\n";

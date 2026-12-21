@@ -42,6 +42,8 @@ try {
         null,
         (string) getenv('MINERU_API_KEY'),
         getenv('MINERU_BASE_URL') ?: 'https://mineru.net/api/v4',
+        (string) getenv('MINERU_SERVICE_URL'),
+        (string) (getenv('MINERU_SERVICE_TOKEN') ?: getenv('INTERNAL_API_TOKEN')),
     );
     $file = $request->files->get('file');
     $data = $file ? json_decode($request->request->get('options'), true, 512, JSON_THROW_ON_ERROR) : $request->toArray();

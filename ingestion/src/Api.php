@@ -16,6 +16,8 @@ final class Api
         private ?PageInterpreter $interpreter = null,
         private string $mineruKey = '',
         private string $mineruBaseUrl = 'https://mineru.net/api/v4',
+        private string $mineruServiceUrl = '',
+        private string $mineruServiceToken = '',
     ) {}
 
     public function handle(string $operation, array $data, ?UploadedFile $file = null): array
@@ -31,6 +33,8 @@ final class Api
             $indexer,
             $this->mineruKey,
             $this->mineruBaseUrl,
+            $this->mineruServiceUrl,
+            $this->mineruServiceToken,
         );
         $id = (int) ($data['materialId'] ?? 0);
         $material = null;
