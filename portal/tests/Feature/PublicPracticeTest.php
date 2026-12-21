@@ -324,7 +324,21 @@ class PublicPracticeTest extends TestCase
 
     public function test_document_processing(): void
     {
-        Http::fake(['mineru.local:8000/parse/*' => Http::response(['status' => 'done', 'pages' => [['page' => 1, 'markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]])]);
+        $tmp = tempnam(sys_get_temp_dir(), 'mineru_doc_');
+        $zip = new \ZipArchive();
+        $zip->open($tmp, \ZipArchive::OVERWRITE);
+        $zip->addFromString('full.md', "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |");
+        $zip->close();
+        $zipBytes = (string) file_get_contents($tmp);
+        @unlink($tmp);
+
+        Http::fake([
+            'mineru.net/api/v4/extract-results/batch/job' => Http::response([
+                'code' => 0,
+                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/doc.zip']]],
+            ]),
+            'cdn.mineru.test/doc.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
+        ]);
         $parsed = app(Questionnaire::class)->result('job');
         $this->assertSame(["document" => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"], $parsed);
     }

@@ -24,8 +24,7 @@ trait WithIngestion
                 $api = new Api(
                     DB::connection(),
                     Http::getFacadeRoot(),
-                    'http://mineru.local:8000',
-                    'test-token',
+                    'mineru-test-key',
                     Storage::disk('local')->path(''),
                     app(\Ingestion\PageInterpreter::class),
                 );

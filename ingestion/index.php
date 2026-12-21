@@ -37,8 +37,7 @@ try {
     $api = new Api(
         $db->getConnection(),
         new Factory(),
-        (string) getenv('MINERU_SERVICE_URL'),
-        (string) (getenv('MINERU_SERVICE_TOKEN') ?: getenv('INTERNAL_API_TOKEN')),
+        (string) getenv('MINERU_API_KEY'),
         getenv('DOCUMENT_STORAGE') ?: '/app/storage/app/private',
     );
     $file = $request->files->get('file');

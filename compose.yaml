@@ -46,32 +46,6 @@ services:
     networks:
       - educa
 
-  mineru:
-    build:
-      context: ./mineru
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    env_file:
-      - path: ./mineru/.env
-        required: false
-    environment:
-      HOST: "0.0.0.0"
-      PORT: "8000"
-      MINERU_HOME: /data/mineru
-      MINERU_TELEMETRY_DISABLED: "1"
-    ports:
-      - "127.0.0.1:${MINERU_PORT:-8004}:8000"
-    volumes:
-      - mineru_data:/data/mineru
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 2); s.close()"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-    networks:
-      - educa
-
   ingestion:
     build: ./ingestion
     restart: unless-stopped
@@ -79,7 +53,6 @@ services:
       - path: ./ingestion/.env
         required: false
     environment:
-      MINERU_SERVICE_URL: http://mineru:8000
       DB_HOST: ${SUPABASE_DB_HOST:-host.docker.internal}
       DB_PORT: "${SUPABASE_DB_PORT:-54422}"
       DB_DATABASE: ${SUPABASE_DB_NAME:-postgres}
@@ -90,9 +63,6 @@ services:
       - "127.0.0.1:${INGESTION_PORT:-8003}:8000"
     volumes:
       - references:/app/storage/app/private
-    depends_on:
-      mineru:
-        condition: service_started
     networks:
       - educa
 
@@ -145,7 +115,6 @@ services:
 volumes:
   references:
   portal_public:
-  mineru_data:
 
 networks:
   educa:

@@ -72,36 +72,32 @@ class BookGraphAndApiConsumptionTest extends TestCase
         ]);
 
         $fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+        $bookZipPath = tempnam(sys_get_temp_dir(), 'mineru_book300_');
+        $bookZip = new \ZipArchive();
+        $bookZip->open($bookZipPath, \ZipArchive::OVERWRITE);
+        $bookZip->addFromString('book_content_list.json', json_encode([
+            ['type' => 'text', 'text' => 'Capítulo 1: La Célula', 'text_level' => 1, 'page_idx' => 0],
+            ['type' => 'text', 'text' => 'La célula es la unidad estructural de los seres vivos. La mitocondria produce ATP.', 'page_idx' => 0],
+            ['type' => 'image', 'img_path' => 'images/page_1_mitocondria.png', 'image_caption' => ['Mitocondria'], 'page_idx' => 0],
+            ['type' => 'text', 'text' => '1.1 Membrana Plasmática', 'text_level' => 2, 'page_idx' => 1],
+            ['type' => 'table', 'table_body' => "| Componente | Función |\n|---|---|\n| Fosfolípidos | Bicapa selectiva |", 'page_idx' => 1],
+            ['type' => 'text', 'text' => 'Capítulo 2: Genética Molecular', 'text_level' => 1, 'page_idx' => 3],
+            ['type' => 'text', 'text' => 'El ADN almacena información hereditaria mediante nucleótidos exclusivos del capítulo dos.', 'page_idx' => 3],
+            ['type' => 'image', 'img_path' => 'images/page_4_adn.png', 'image_caption' => ['ADN'], 'page_idx' => 3],
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        $bookZip->addFromString('images/page_1_mitocondria.png', $fakePng);
+        $bookZip->addFromString('images/page_4_adn.png', $fakePng);
+        $bookZip->close();
+        $bookZipBytes = (string) file_get_contents($bookZipPath);
+        @unlink($bookZipPath);
 
         Http::preventStrayRequests();
         Http::fake([
-            'mineru.local:8000/parse/job-book-300' => Http::response([
-                'job_id' => 'job-book-300',
-                'status' => 'done',
-                'page_count' => 3,
-                'pages' => [
-                    ['page' => 1, 'markdown' => "# Capítulo 1: La Célula\nLa célula es la unidad estructural de los seres vivos. La mitocondria produce ATP."],
-                    ['page' => 2, 'markdown' => "## 1.1 Membrana Plasmática\n| Componente | Función |\n|---|---|\n| Fosfolípidos | Bicapa selectiva |"],
-                    ['page' => 4, 'markdown' => "# Capítulo 2: Genética Molecular\nEl ADN almacena información hereditaria mediante nucleótidos exclusivos del capítulo dos."],
-                ],
-                'images' => [
-                    [
-                        'filename' => 'page_1_mitocondria.png',
-                        'page_number' => 1,
-                        'caption' => 'Mitocondria',
-                        'mime_type' => 'image/png',
-                        'asset_path' => '/assets/job-book-300/page_1_mitocondria.png',
-                    ],
-                    [
-                        'filename' => 'page_4_adn.png',
-                        'page_number' => 4,
-                        'caption' => 'ADN',
-                        'mime_type' => 'image/png',
-                        'asset_path' => '/assets/job-book-300/page_4_adn.png',
-                    ],
-                ],
+            'mineru.net/api/v4/extract-results/batch/job-book-300' => Http::response([
+                'code' => 0,
+                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/book-300.zip']]],
             ]),
-            'mineru.local:8000/assets/job-book-300/*' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            'cdn.mineru.test/book-300.zip' => Http::response($bookZipBytes, 200, ['Content-Type' => 'application/zip']),
             'generativelanguage.googleapis.com/*' => Http::sequence()
                 ->push([
                     'candidates' => [[
@@ -530,26 +526,28 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'updated_at' => now(),
         ]);
 
+        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_portal_');
+        $zip = new \ZipArchive();
+        $zip->open($tmpZip, \ZipArchive::OVERWRITE);
+        $zip->addFromString('book_content_list.json', json_encode([
+            ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
+            ['type' => 'image', 'img_path' => 'images/diagrama_leyenda.png', 'image_caption' => ['Esquema de la leyenda'], 'page_idx' => 0],
+            ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>', 'page_idx' => 0],
+            ['type' => 'text', 'text' => '![Externo](https://evil.example.com/pixel.png) <img src="https://evil.example.com/x.png" onerror="alert(1)">', 'page_idx' => 0],
+            ['type' => 'discarded', 'text' => '107', 'page_idx' => 0],
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        $zip->addFromString('images/diagrama_leyenda.png', $fakePng);
+        $zip->close();
+        $zipBytes = (string) file_get_contents($tmpZip);
+        @unlink($tmpZip);
+
         Http::preventStrayRequests();
         Http::fake([
-            'mineru.local:8000/parse/batch-109' => Http::response([
-                'job_id' => 'batch-109',
-                'status' => 'done',
-                'page_count' => 1,
-                'pages' => [[
-                    'page' => 1,
-                    'footer' => '107',
-                    'markdown' => "## Escritura creativa\n\n![Esquema de la leyenda](images/diagrama_leyenda.png)\n\n<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>\n\n![Externo](https://evil.example.com/pixel.png) <img src=\"https://evil.example.com/x.png\" onerror=\"alert(1)\">",
-                ]],
-                'images' => [[
-                    'filename' => 'diagrama_leyenda.png',
-                    'page_number' => 1,
-                    'caption' => 'Esquema de la leyenda',
-                    'mime_type' => 'image/png',
-                    'asset_path' => '/assets/batch-109/diagrama_leyenda.png',
-                ]],
+            'mineru.net/api/v4/extract-results/batch/batch-109' => Http::response([
+                'code' => 0,
+                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/book-109.zip']]],
             ]),
-            'mineru.local:8000/assets/batch-109/diagrama_leyenda.png' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            'cdn.mineru.test/book-109.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
         ]);
 
         $material = DB::table('materials')->find($materialId);

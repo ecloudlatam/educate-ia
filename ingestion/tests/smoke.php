@@ -15,7 +15,7 @@ $conn->unprepared('
         page_number INTEGER, markdown TEXT, analysis TEXT, model TEXT, active INTEGER DEFAULT 0,
         UNIQUE(material_id,revision,page_number));
     CREATE TABLE materials (id INTEGER PRIMARY KEY, parse_job TEXT, parse_options TEXT, page_count INTEGER, updated_at TEXT);
-    INSERT INTO materials (id, parse_job) VALUES (1, "job-mineru-1");
+    INSERT INTO materials (id, parse_job) VALUES (1, "batch-mineru-1");
     CREATE TABLE book_images (id INTEGER PRIMARY KEY, material_id INTEGER, section_id INTEGER, page_number INTEGER,
         filename TEXT, storage_path TEXT, mime_type TEXT, size_bytes INTEGER, caption TEXT, created_at TEXT);
     CREATE TABLE book_sections (id INTEGER PRIMARY KEY, material_id INTEGER, parent_id INTEGER,
@@ -24,6 +24,23 @@ $conn->unprepared('
     CREATE TABLE book_chunks (id INTEGER PRIMARY KEY, material_id INTEGER, section_id INTEGER,
         page_number INTEGER, position INTEGER, heading_path TEXT, content TEXT, token_estimate INTEGER);
 ');
+
+$fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+$tmpZip = tempnam(sys_get_temp_dir(), 'mineru_smoke_');
+$zip = new ZipArchive();
+$zip->open($tmpZip, ZipArchive::OVERWRITE);
+$zip->addFromString('book_content_list.json', json_encode([
+    ['type' => 'text', 'text' => 'Contenido: Álgebra, página 2. Geometría, página 20.', 'page_idx' => 0],
+    ['type' => 'text', 'text' => 'Álgebra', 'text_level' => 1, 'page_idx' => 1],
+    ['type' => 'image', 'img_path' => 'images/p2-b1.png', 'image_caption' => ['Figura'], 'page_idx' => 1],
+    ['type' => 'text', 'text' => 'Una ecuación es una igualdad.', 'page_idx' => 1],
+    ['type' => 'discarded', 'text' => '1', 'page_idx' => 1],
+    ['type' => 'text', 'text' => 'Resuelve x + 2 = 4.', 'page_idx' => 2],
+], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+$zip->addFromString('images/p2-b1.png', $fakePng);
+$zip->close();
+$zipBytes = (string) file_get_contents($tmpZip);
+@unlink($tmpZip);
 
 $http = new Factory();
 $http->preventStrayRequests();
@@ -34,40 +51,38 @@ function decision(array $segments): array
     return ['candidates' => [['content' => ['parts' => [['text' => json_encode($data)]]]]]];
 }
 
-$fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+$putHasContentType = null;
 $http->fake([
     'generativelanguage.googleapis.com/*' => $http->sequence()
         ->push(decision([[1, 'skip', '']]))
-        ->push(decision([[1, 'chapter', 'Álgebra'], [3, 'section', 'Ecuaciones']]))
+        ->push(decision([[1, 'chapter', 'Álgebra'], [4, 'section', 'Ecuaciones']]))
         ->push(decision([[1, 'continue', '']]))
         ->push(decision([[8, 'chapter', 'Inválido']])),
-    'mineru.local:8000/parse' => $http->response(['job_id' => 'job-mineru-1', 'short_id' => 'doc1', 'tier' => 'standard', 'status' => 'pending']),
-    'mineru.local:8000/parse/job-mineru-1' => $http->sequence()
-        ->push(['job_id' => 'job-mineru-1', 'status' => 'running', 'pages' => [], 'images' => []])
-        ->push([
-            'job_id' => 'job-mineru-1',
-            'status' => 'done',
-            'page_count' => 3,
-            'pages' => [
-                ['page' => 1, 'markdown' => 'Contenido: Álgebra, página 2. Geometría, página 20.'],
-                ['page' => 2, 'markdown' => "Álgebra\n![Figura](images/p2-b1.png)\nUna ecuación es una igualdad.", 'footer' => '1'],
-                ['page' => 3, 'markdown' => 'Resuelve x + 2 = 4.'],
-            ],
-            'images' => [
-                ['filename' => 'p2-b1.png', 'page_number' => 2, 'caption' => 'Figura', 'mime_type' => 'image/png', 'asset_path' => '/assets/job-mineru-1/p2-b1.png'],
-            ],
-        ]),
-    'mineru.local:8000/assets/job-mineru-1/p2-b1.png' => $http->response($fakePng, 200, ['Content-Type' => 'image/png']),
+    'mineru.net/api/v4/file-urls/batch' => $http->response([
+        'code' => 0, 'msg' => 'ok',
+        'data' => ['batch_id' => 'batch-mineru-1', 'file_urls' => ['https://oss.mineru.test/upload-1']],
+    ]),
+    'oss.mineru.test/upload-1' => function ($req) use (&$putHasContentType, $http) {
+        $putHasContentType = $req->hasHeader('Content-Type');
+        return $http->response('', 200);
+    },
+    'mineru.net/api/v4/extract-results/batch/batch-mineru-1' => $http->sequence()
+        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'running']]]])
+        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/result.zip']]]]),
+    'cdn.mineru.test/result.zip' => $http->response($zipBytes, 200, ['Content-Type' => 'application/zip']),
 ]);
 
 $storage = sys_get_temp_dir().'/mineru_smoke_'.bin2hex(random_bytes(4));
-$api = new Api($conn, $http, 'http://mineru.local:8000', 'internal-secret', $storage, new Ingestion\PageInterpreter($http, 'test', 'test'));
+$api = new Api($conn, $http, 'mineru-test-key', $storage, new Ingestion\PageInterpreter($http, 'test', 'test'));
 
 $tmp = tmpfile();
 fwrite($tmp, "%PDF-1.4\n%%EOF");
 $file = new UploadedFile(stream_get_meta_data($tmp)['uri'], 'example.pdf', null, null, true);
 
-$upload = $api->handle('upload', ['tier' => 'standard', 'extract_images' => true], $file);
+$upload = $api->handle('upload', ['tier' => 'vlm', 'extract_images' => true], $file);
+if ($putHasContentType !== false || $upload['result']['parse_job'] !== 'batch-mineru-1') {
+    throw new RuntimeException('Fallo en subida MinerU');
+}
 $task = ['materialId' => 1, 'job' => $upload['result']['parse_job']];
 if ($api->handle('result', $task)['result'] !== null) {
     throw new RuntimeException('Tarea pendiente no reconocida');

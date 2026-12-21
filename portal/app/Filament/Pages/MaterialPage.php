@@ -384,11 +384,10 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         Select::make('tier')
                             ->label('Modo de extracción MinerU')
                             ->options([
-                                'standard' => 'MinerU Standard (recomendado · texto, tablas y figuras reales)',
-                                'advanced' => 'MinerU Advanced (máxima precisión · escaneos complejos o ecuaciones densas)',
-                                'basic' => 'MinerU Basic (rápido · libros limpios y ligeros)',
+                                'vlm' => 'MinerU VLM (recomendado · texto, tablas y figuras reales)',
+                                'pipeline' => 'MinerU Pipeline (rápido · DocLayout-YOLO + OCR)',
                             ])
-                            ->default((string) config('exam.mineru_model', 'standard'))
+                            ->default((string) config('exam.mineru_model', 'vlm'))
                             ->required(),
                         FileUpload::make('file')
                             ->label('TXT, PDF o DOCX (hasta 150 MB)')

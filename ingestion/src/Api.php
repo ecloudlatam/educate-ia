@@ -11,8 +11,7 @@ final class Api
     public function __construct(
         private ConnectionInterface $db,
         private Factory $http,
-        private string $mineruServiceUrl,
-        private string $mineruServiceToken,
+        private string $mineruKey,
         private string $storage,
         private ?PageInterpreter $interpreter = null,
     ) {}
@@ -22,14 +21,7 @@ final class Api
         $indexer = new BookIndexer($this->db, $this->interpreter ?? new PageInterpreter(
             $this->http, (string) getenv('GEMINI_API_KEY'), getenv('GEMINI_MODEL') ?: 'gemini-2.5-flash'
         ));
-        $documents = new Documents(
-            $this->db,
-            $this->http,
-            $this->mineruServiceUrl,
-            $this->mineruServiceToken,
-            $this->storage,
-            $indexer,
-        );
+        $documents = new Documents($this->db, $this->http, $this->mineruKey, $this->storage, $indexer);
         $id = (int) ($data['materialId'] ?? 0);
         $material = null;
         if ($operation !== 'upload' && ($operation !== 'result' || isset($data['materialId']))) {
