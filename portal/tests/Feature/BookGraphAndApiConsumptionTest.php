@@ -478,16 +478,21 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->fakePageDecisions([['skip', ''], ['chapter', 'Lengua y Cultura'], ['continue', '']]);
         app(\App\Services\BookIndexer::class)->indexPages($id, [
             ['page' => 13, 'markdown' => 'Índice impreso Lengua y Cultura'],
-            ['page' => 14, 'markdown' => 'El castellano <script>alert(1)</script>', 'footer' => '12'],
-            ['page' => 15, 'markdown' => 'Compara dos dialectos.', 'footer' => 'Editorial'],
+            ['page' => 14, 'markdown' => "**12.** **Elabora** el castellano con *énfasis* <script>alert(1)</script>\n* **a)** **Agrupen** los folletos", 'footer' => '12'],
+            ['page' => 15, 'markdown' => 'Compara dos dialectos. 2 * 3 = 6', 'footer' => 'Editorial'],
         ]);
         $url = route('library.reader', $id);
         $this->actingAs($teacher)->get($url.'?q=castellano')->assertOk()
             ->assertSee('Pág. 14 del archivo')->assertSee('pie · 12')
+            ->assertSee('12. Elabora el ')
             ->assertSee('<mark>castellano</mark>', false)->assertDontSee('<script>', false)
+            ->assertSee('con énfasis')
+            ->assertSee('• a) Agrupen los folletos')
+            ->assertDontSee('**')
+            ->assertDontSee('*énfasis*')
             ->assertSee('Siguiente');
         $this->get($url.'?q=Lengua')->assertSee('1 página encontrada');
-        $this->get($url.'?page=15')->assertSee('dialectos')->assertDontSee('Número impreso');
+        $this->get($url.'?page=15')->assertSee('dialectos')->assertSee('2 * 3 = 6')->assertDontSee('Número impreso');
         $this->get($url.'?page=77')->assertNotFound();
         $this->actingAs($outsider)->get($url)->assertNotFound();
     }

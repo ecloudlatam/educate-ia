@@ -68,9 +68,22 @@ final class BookReader
         $parts = $analysis['segments'];
         foreach ($parts as $i => $part) {
             $end = $parts[$i+1]['start'] ?? count($lines)+1;
-            $parts[$i]['text'] = implode("\n", array_slice($lines, $part['start']-1, $end-$part['start']));
+            $raw = implode("\n", array_slice($lines, $part['start']-1, $end-$part['start']));
+            $parts[$i]['text'] = $this->cleanText($raw);
+            $parts[$i]['title'] = $this->cleanText((string) ($part['title'] ?? ''));
+            $parts[$i]['topic'] = $this->cleanText((string) ($part['topic'] ?? ''));
         }
 
         return $parts;
+    }
+
+    private function cleanText(string $text): string
+    {
+        $text = preg_replace('/\*{2,3}(.+?)\*{2,3}/u', '$1', $text) ?? $text;
+        $text = preg_replace('/(?<![\p{L}\p{N}*])\*(?!\s)([^\n*]+?)(?<!\s)\*(?![\p{L}\p{N}*])/u', '$1', $text) ?? $text;
+        $text = preg_replace('/^([ \t]*)\*[ \t]+/mu', '$1• ', $text) ?? $text;
+        $text = preg_replace('/\*{2,}/u', '', $text) ?? $text;
+
+        return $text;
     }
 }
