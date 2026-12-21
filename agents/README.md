@@ -47,4 +47,4 @@ langgraph dev
 
 Esto levanta el servidor local en `http://127.0.0.1:2024` y abre **LangSmith Studio** mostrando el nodo `index_slice`, el coordinador `plan_exam`, la bifurcación paralela a los 7 nodos por tipo de pregunta (`node_multiple_choice`, `node_open_ended`, `node_true_false`, `node_fill_blank`, `node_matching`, `node_sequence`, `node_image_choice`), `join_questions`, el bucle de refinamiento (`evaluate_quality` ↔ `refine_questions`), `node_scenario` y `compile_material`.
 
-En runtime HTTP (`POST /graph/questions`), el grafo mantiene estado por hilo (`thread_id`) mediante `MemorySaver`, consultable en `GET /graph/threads/{thread_id}`.
+En runtime HTTP (`POST /graph/questions` y `POST /graph/study-plan/*`), el servicio usa **`AsyncPostgresSaver`** sobre PostgreSQL/Supabase cuando `DATABASE_URL` está configurada (crea sus tablas de checkpoint automáticamente al arrancar FastAPI y sobrevive a reinicios del contenedor), con respaldo en `MemorySaver` solo cuando no existe `DATABASE_URL` (por ejemplo en pruebas unitarias). El estado de cada hilo se consulta en `GET /graph/threads/{thread_id}` y `GET /graph/study-plan/threads/{thread_id}`.

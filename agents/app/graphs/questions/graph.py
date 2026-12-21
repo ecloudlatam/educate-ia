@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 _AGENTS_ROOT = str(Path(__file__).resolve().parents[3])
@@ -12,6 +11,7 @@ if _AGENTS_ROOT not in sys.path:
     sys.path.insert(0, _AGENTS_ROOT)
 
 from app.domain.questions import NODE_NAMES, QuestionGraphState
+from app.infrastructure.checkpointer import get_checkpointer, register_checkpointer_listener
 from app.graphs.questions.nodes.compiler import (
     compile_material,
     join_questions,
@@ -83,6 +83,17 @@ def build_question_graph(checkpointer: Any | None = None):
 # Grafo sin checkpointer fijo para LangGraph Studio (`langgraph.json`)
 graph = build_question_graph()
 
-# Grafo con checkpointer en memoria para hilos (`thread_id`) en el runtime FastAPI
-thread_checkpointer = MemorySaver()
-runtime_graph = build_question_graph(checkpointer=thread_checkpointer)
+# Grafo runtime con checkpointer persistente (AsyncPostgresSaver en prod / MemorySaver en tests)
+runtime_graph = build_question_graph(checkpointer=get_checkpointer())
+
+
+def _rebind_runtime_graph(checkpointer: Any) -> None:
+    global runtime_graph
+    runtime_graph = build_question_graph(checkpointer=checkpointer)
+
+
+def get_runtime_graph():
+    return runtime_graph
+
+
+register_checkpointer_listener(_rebind_runtime_graph)

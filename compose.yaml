@@ -10,6 +10,9 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8000"
+      DATABASE_URL: ${AGENTS_DATABASE_URL:-postgresql://postgres:postgres@host.docker.internal:54422/postgres}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${AGENTS_PORT:-8001}:8000"
     healthcheck:

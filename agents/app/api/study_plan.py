@@ -1,7 +1,8 @@
+import re
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.auth import authenticate
 from app.core.config import get_default_gemini_model, get_langsmith_settings
@@ -10,7 +11,8 @@ from app.domain.study_plan import (
     StudyPlanOverviewRequest,
     StudyPlanTurnRequest,
 )
-from app.graphs.study_plan.graph import graph, runtime_graph
+from app.graphs.study_plan.graph import get_runtime_graph, graph
+from app.infrastructure.checkpointer import get_checkpointer_backend
 
 router = APIRouter(prefix="/graph/study-plan", dependencies=[Depends(authenticate)])
 
@@ -22,7 +24,31 @@ async def study_plan_topology() -> dict[str, Any]:
         "graph_id": "educa_study_plan_graph",
         "nodes": list(drawable.nodes.keys()),
         "mermaid": drawable.draw_mermaid(),
+        "checkpointer": get_checkpointer_backend(),
         **get_langsmith_settings(),
+    }
+
+
+@router.get("/threads/{thread_id}")
+async def get_study_plan_thread_state(thread_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[\w-]{1,128}", thread_id, re.ASCII):
+        raise HTTPException(422, "thread_id inválido")
+
+    snapshot = await get_runtime_graph().aget_state({"configurable": {"thread_id": thread_id}})
+    values = snapshot.values if snapshot and getattr(snapshot, "values", None) else {}
+    if not values:
+        raise HTTPException(404, "Hilo no encontrado")
+
+    return {
+        "thread_id": thread_id,
+        "checkpointer": get_checkpointer_backend(),
+        "stage": values.get("stage"),
+        "book_title": values.get("book_title"),
+        "methodology": values.get("methodology"),
+        "page_start": values.get("page_start"),
+        "page_end": values.get("page_end"),
+        "has_plan": bool(values.get("current_plan") or values.get("plan_json")),
+        "total_tokens": int(values.get("total_tokens") or 0),
     }
 
 
@@ -56,7 +82,7 @@ async def run_study_plan_overview(payload: StudyPlanOverviewRequest) -> dict[str
         "configurable": {"thread_id": thread_id},
     }
 
-    final_state = await runtime_graph.ainvoke(initial_state, config=run_config)
+    final_state = await get_runtime_graph().ainvoke(initial_state, config=run_config)
     return {
         "thread_id": thread_id,
         "langsmith_run_id": run_id_str,
@@ -111,7 +137,7 @@ async def run_study_plan_turn(payload: StudyPlanTurnRequest) -> dict[str, Any]:
         "configurable": {"thread_id": thread_id},
     }
 
-    final_state = await runtime_graph.ainvoke(initial_state, config=run_config)
+    final_state = await get_runtime_graph().ainvoke(initial_state, config=run_config)
     turn_traces = [
         t for t in (final_state.get("traces") or []) if t.get("langsmith_run_id") == run_id_str
     ]

@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 _AGENTS_ROOT = str(Path(__file__).resolve().parents[3])
@@ -12,6 +11,7 @@ if _AGENTS_ROOT not in sys.path:
     sys.path.insert(0, _AGENTS_ROOT)
 
 from app.domain.study_plan import StudyPlanGraphState
+from app.infrastructure.checkpointer import get_checkpointer, register_checkpointer_listener
 from app.graphs.study_plan.nodes import (
     answer_conversation,
     classify_turn,
@@ -70,6 +70,17 @@ def build_study_plan_graph(checkpointer: Any | None = None):
 # Exportado sin checkpointer fijo para LangGraph Studio (`langgraph.json`)
 graph = build_study_plan_graph()
 
-# Runtime HTTP con estado por hilo (`thread_id`)
-thread_checkpointer = MemorySaver()
-runtime_graph = build_study_plan_graph(checkpointer=thread_checkpointer)
+# Runtime HTTP con checkpointer persistente (AsyncPostgresSaver en prod / MemorySaver en tests)
+runtime_graph = build_study_plan_graph(checkpointer=get_checkpointer())
+
+
+def _rebind_runtime_graph(checkpointer: Any) -> None:
+    global runtime_graph
+    runtime_graph = build_study_plan_graph(checkpointer=checkpointer)
+
+
+def get_runtime_graph():
+    return runtime_graph
+
+
+register_checkpointer_listener(_rebind_runtime_graph)

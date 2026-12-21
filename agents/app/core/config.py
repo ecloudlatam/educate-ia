@@ -42,3 +42,8 @@ def get_langsmith_settings() -> dict[str, str | bool]:
         "langsmith_tracing": os.getenv("LANGSMITH_TRACING", "").lower() == "true"
         and bool(os.getenv("LANGSMITH_API_KEY")),
     }
+
+
+def get_database_url() -> str | None:
+    raw = (os.getenv("DATABASE_URL") or os.getenv("DB_URL") or "").strip()
+    return raw or None

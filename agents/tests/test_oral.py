@@ -70,5 +70,9 @@ class OralAgentTest(unittest.IsolatedAsyncioTestCase):
                 "/graph/topology",
                 "/graph/questions",
                 "/graph/threads/{thread_id}",
+                "/graph/study-plan/topology",
+                "/graph/study-plan/overview",
+                "/graph/study-plan/turn",
+                "/graph/study-plan/threads/{thread_id}",
             }.issubset(paths)
         )

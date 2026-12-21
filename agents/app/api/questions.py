@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.core.auth import authenticate
 from app.core.config import get_default_gemini_model, get_langsmith_settings
 from app.domain.questions import QuestionGraphRequest, QuestionGraphState
-from app.graphs.questions.graph import graph, runtime_graph
+from app.graphs.questions.graph import get_runtime_graph, graph
+from app.infrastructure.checkpointer import get_checkpointer_backend
 
 router = APIRouter(prefix="/graph", dependencies=[Depends(authenticate)])
 
@@ -19,6 +20,7 @@ async def graph_topology() -> dict[str, Any]:
         "graph_id": "educa_question_graph",
         "nodes": list(drawable.nodes.keys()),
         "mermaid": drawable.draw_mermaid(),
+        "checkpointer": get_checkpointer_backend(),
         **get_langsmith_settings(),
     }
 
@@ -28,7 +30,7 @@ async def get_thread_state(thread_id: str) -> dict[str, Any]:
     if not re.fullmatch(r"[\w-]{1,128}", thread_id, re.ASCII):
         raise HTTPException(422, "thread_id inválido")
 
-    snapshot = await runtime_graph.aget_state({"configurable": {"thread_id": thread_id}})
+    snapshot = await get_runtime_graph().aget_state({"configurable": {"thread_id": thread_id}})
     values = snapshot.values if snapshot and getattr(snapshot, "values", None) else {}
     if not values:
         raise HTTPException(404, "Hilo no encontrado")
@@ -94,7 +96,7 @@ async def run_question_graph(payload: QuestionGraphRequest) -> dict[str, Any]:
         },
     }
 
-    final_state = await runtime_graph.ainvoke(initial_state, config=run_config)
+    final_state = await get_runtime_graph().ainvoke(initial_state, config=run_config)
     return {
         "thread_id": thread_id,
         "langsmith_run_id": run_id_str,
