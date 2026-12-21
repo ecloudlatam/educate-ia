@@ -325,8 +325,8 @@ class PublicPracticeTest extends TestCase
     public function test_document_processing(): void
     {
         Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
-        $this->assertSame("¿Qué es ADN?\n¿Qué es ARN?", ($parsed = app(Questionnaire::class)->result('job'))['body']);
-        $this->assertSame("texto\ntexto", $parsed['expected']);
+        $parsed = app(Questionnaire::class)->result('job');
+        $this->assertSame(["document" => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"], $parsed);
     }
 
     public function test_group_global_visibility_isolation_and_academic_templates(): void

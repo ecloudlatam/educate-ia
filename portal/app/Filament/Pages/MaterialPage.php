@@ -124,7 +124,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             $meta[] = $record->images_count.' figuras';
                         }
 
-                        return $meta !== [] ? implode(' · ', $meta).' · Listo para Generador de preguntas' : 'Documento listo para Generador de preguntas';
+                        return $meta !== [] ? implode(' · ', $meta) : 'Sin páginas indexadas';
                     }
 
                     return Str::limit(trim((string) ($record->body ?: 'Sin contenido')), 90);
@@ -155,14 +155,14 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%']));
 
         $columns[] = TextColumn::make('summary_badge')
-            ->label($isDocumentsOnly ? 'Estado extracción' : ($isGenerator ? 'Preguntas' : 'Estado'))
+            ->label($isDocumentsOnly ? 'Estado del índice' : ($isGenerator ? 'Preguntas' : 'Estado'))
             ->badge()
             ->state(function (Material $record) use ($isDocumentsOnly, $isGenerator): string {
                 if ($record->parse_job) {
                     return 'Procesando…';
                 }
                 if ($isDocumentsOnly) {
-                    return $record->page_count > 0 ? $record->page_count.' págs.' : 'Indexado';
+                    return $record->page_count > 0 ? 'Indexado' : 'Sin índice';
                 }
                 if ($isGenerator) {
                     $lines = array_values(array_filter(array_map('trim', preg_split('/\R/u', (string) $record->body))));
@@ -172,7 +172,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
                 return 'Listo';
             })
-            ->color(fn (Material $record): string => $record->parse_job ? 'warning' : 'success');
+            ->color(fn (Material $record): string => $record->parse_job || ($isDocumentsOnly && ! $record->page_count) ? 'warning' : 'success');
 
         $columns[] = TextColumn::make('updated_at')
             ->label('Actualizado (EC)')
@@ -204,9 +204,9 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         }
 
         return $table
-            ->heading($isDocumentsOnly ? 'Documentos extraídos' : ($isGenerator ? 'Cuestionarios y pruebas generadas' : 'Rúbricas de calificación'))
+            ->heading($isDocumentsOnly ? 'Mis documentos' : ($isGenerator ? 'Cuestionarios y pruebas generadas' : 'Rúbricas de calificación'))
             ->description($isDocumentsOnly
-                ? 'Sube aquí tus PDFs, DOCX o TXT para extraer e indexar capítulos. Luego usa «Generador de preguntas» para armar pruebas físicas o virtuales.'
+                ? 'Sube un PDF, DOCX o TXT para organizar su contenido por capítulos y secciones.'
                 : ($isGenerator
                     ? 'Elige un documento y genera un cuestionario para imprimir o para evaluar por llamada.'
                     : 'Define los criterios y puntajes sobre 100 para calificar las respuestas basadas en el conocimiento del libro.'))
@@ -219,14 +219,14 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->filters($filters, layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('view')
-                    ->label('Ver')
+                    ->label($isDocumentsOnly ? 'Ver índice' : 'Ver')
                     ->icon('heroicon-o-eye')
                     ->color('gray')
                     ->modalWidth('4xl')
                     ->modalHeading(fn (Material $record) => $record->title)
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Cerrar')
-                    ->modalContent(fn (Material $record) => $this->renderMaterialModal($record, $isDocumentsOnly || $isGenerator)),
+                    ->modalContent(fn (Material $record) => $this->renderMaterialModal($record)),
 
                 Tables\Actions\Action::make('createEvaluation')
                     ->label('Crear evaluación')
@@ -272,7 +272,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ])->label('Descargar')->icon('heroicon-o-arrow-down-tray')->link(),
 
                 Tables\Actions\Action::make('refresh')
-                    ->label('Consultar extracción')
+                    ->label('Consultar progreso')
                     ->icon('heroicon-o-arrow-path')
                     ->color('warning')
                     ->visible(fn (Material $record) => $isDocumentsOnly && filled($record->parse_job))
@@ -338,29 +338,31 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     }),
             ])
             ->paginated([10, 25, 50])
-            ->emptyStateHeading($isDocumentsOnly ? 'Aún no hay documentos extraídos' : 'Todavía no hay elementos')
+            ->emptyStateHeading($isDocumentsOnly ? 'Aún no hay documentos' : 'Todavía no hay elementos')
             ->emptyStateDescription($isDocumentsOnly
-                ? 'Usa «Extraer de documento» arriba para subir un libro o PDF.'
+                ? 'Sube un archivo para crear su índice.'
                 : 'Usa las acciones de arriba para crear el primer elemento.');
     }
 
-    private function renderMaterialModal(Material $record, bool $isQuestionKind): HtmlString
+    private function renderMaterialModal(Material $record): HtmlString
     {
-        $items = $isQuestionKind ? app(QuestionnaireFormatter::class)->items($record, embedImagesForPdf: false) : [];
-        $sections = $isQuestionKind
-            ? DB::table('book_sections')->where('material_id', $record->id)->orderBy('position')->limit(40)->get()
-            : collect();
-        $images = $isQuestionKind
-            ? DB::table('book_images')->where('material_id', $record->id)->orderBy('page_number')->limit(16)->get()
-            : collect();
+        if (static::MODE === 'documents') {
+            $sections = DB::table('book_sections')->where('material_id', $record->id)->orderBy('position')->get();
+            $children = $sections->whereNotNull('parent_id')->groupBy('parent_id');
+            $roots = $sections->whereNull('parent_id')->values();
+
+            return new HtmlString(view('filament.document-index', [
+                'record' => $record,
+                'roots' => $roots,
+                'children' => $children,
+                'hasReader' => app(BookIndexer::class)->hasAnalysis((int) $record->id),
+            ])->render());
+        }
 
         return new HtmlString(view('filament.material-preview', [
             'record' => $record,
-            'isDocuments' => $isQuestionKind,
-            'hasReader' => static::MODE === 'documents' && app(BookIndexer::class)->hasAnalysis((int) $record->id),
-            'items' => $items,
-            'sections' => $sections,
-            'images' => $images,
+            'items' => static::MODE === 'generator'
+                ? app(QuestionnaireFormatter::class)->items($record, embedImagesForPdf: false) : [],
         ])->render());
     }
 
@@ -369,7 +371,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         if (static::MODE === 'documents') {
             return [
                 Action::make('upload')
-                    ->label('Extraer de documento')
+                    ->label(static::LABEL)
+                    ->modalSubmitActionLabel('Subir e indexar')
                     ->icon('heroicon-o-arrow-up-tray')
                     ->color('primary')
                     ->form([

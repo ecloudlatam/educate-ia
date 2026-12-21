@@ -18,7 +18,7 @@ class Documents extends MaterialPage
 
     protected const MODE = 'documents';
 
-    protected const LABEL = 'Extraer de documento';
+    protected const LABEL = 'Subir documento';
 
     protected const FIELD = 'Contenido extraído';
 }
