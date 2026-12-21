@@ -2,12 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Http\Integrations\Mineru\MineruConnector;
+use App\Http\Integrations\Mineru\Requests\CreateBatchUploadRequest;
+use App\Http\Integrations\Mineru\Requests\DownloadZipRequest;
+use App\Http\Integrations\Mineru\Requests\GetBatchResultRequest;
+use App\Http\Integrations\Mineru\Requests\UploadPresignedFileRequest;
 use App\Services\DocumentIngestion;
-use App\Services\Mineru\CreateBatchUploadRequest;
-use App\Services\Mineru\DownloadZipRequest;
-use App\Services\Mineru\GetBatchResultRequest;
-use App\Services\Mineru\MineruConnector;
-use App\Services\Mineru\UploadPresignedFileRequest;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;

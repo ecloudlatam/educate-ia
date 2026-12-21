@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Services\Mineru;
+namespace App\Http\Integrations\Mineru;
 
 use Saloon\Http\Auth\TokenAuthenticator;
 use Saloon\Http\Connector;

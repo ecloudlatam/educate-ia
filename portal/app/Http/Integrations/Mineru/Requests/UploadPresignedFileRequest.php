@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Services\Mineru;
+namespace App\Http\Integrations\Mineru\Requests;
 
 use Saloon\Contracts\Body\HasBody;
 use Saloon\Enums\Method;

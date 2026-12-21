@@ -2,9 +2,9 @@
 
 namespace Tests;
 
-use App\Services\Mineru\DownloadZipRequest;
-use App\Services\Mineru\GetBatchResultRequest;
-use App\Services\Mineru\MineruConnector;
+use App\Http\Integrations\Mineru\MineruConnector;
+use App\Http\Integrations\Mineru\Requests\DownloadZipRequest;
+use App\Http\Integrations\Mineru\Requests\GetBatchResultRequest;
 use App\Services\PageInterpreter;
 use Illuminate\Http\Client\Factory;
 use Saloon\Http\Faking\MockClient;
