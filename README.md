@@ -21,17 +21,16 @@ El representante gestiona las evaluaciones del instituto y puede invitar y agrup
 
 ## Desarrollo con Docker Compose
 
-1. Crea cada `.env` a partir de su plantilla: [portal](portal/.env.example), [agents](agents/.env.example) y [vision](vision/.env.example). Usa el mismo valor aleatorio de `INTERNAL_API_TOKEN` en los tres. Completa las variables de [ElevenLabs](agents/README.md) y [AWS](vision/README.md). En el portal configura `LOCAL_DB_PASSWORD` y `APP_KEY`. Puedes generar esta última con `php artisan key:generate --show` desde `portal/` si ya instalaste Composer.
-2. Ejecuta desde la raíz:
+1. Crea cada `.env` a partir de su plantilla: [portal](portal/.env.example), [agents](agents/.env.example) y [vision](vision/.env.example). Usa el mismo valor aleatorio de `INTERNAL_API_TOKEN` en los tres. Completa las variables de [ElevenLabs](agents/README.md), Gemini y [AWS](vision/README.md). En el portal configura `APP_KEY` (puedes generarla con `php artisan key:generate --show` desde `portal/`).
+2. Levanta Supabase local y todo el proyecto (`agents`, `vision` y `portal`) desde la raíz con [compose.yaml](compose.yaml):
 
    ```sh
-   docker network create educa-services
-   docker compose -f agents/compose.yaml up -d --build
-   docker compose -f vision/compose.yaml up -d --build
-   docker compose --env-file portal/.env -f portal/compose.yaml up -d --build
-   docker compose --env-file portal/.env -f portal/compose.yaml exec portal php artisan migrate --force
-   docker compose --env-file portal/.env -f portal/compose.yaml exec portal php artisan educa:superuser "Mi nombre" admin@example.com
+   supabase start
+   docker compose up -d --build
+   docker compose exec portal php artisan educa:superuser "Mi nombre" admin@example.com
    ```
+
+   El contenedor de `portal` se conecta a Supabase local (`host.docker.internal:54422` y API `54421`) y ejecuta `php artisan migrate --force` automáticamente al iniciar. Si deseas personalizar puertos locales, define `PORTAL_PORT`, `AGENTS_PORT`, `VISION_PORT`, `SUPABASE_DB_PORT` o `SUPABASE_DOCKER_URL` en tu entorno.
 
 3. Abre [el portal local](http://localhost:8080) con el superusuario y crea una institución e indica el nombre y correo de su representante. Resend envía un enlace para que el representante defina su contraseña. Si el enlace vence, el superusuario puede reenviar la invitación desde Instituciones. El representante activa su cuenta e ingresa para dar de alta a sus docentes. Los docentes activan su cuenta por correo y comparten enlaces generales. Para enviarlas por correo, configura `RESEND_API_KEY` y `RESEND_FROM` con un remitente en un dominio verificado en Resend. Para reintentar la importación al revisar un intento finalizado, pulsa **Actualizar transcripciones** para importar las respuestas cuando ElevenLabs haya terminado de procesarlas.
 

@@ -1,0 +1,245 @@
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from app.api import study_plan as study_plan_api
+from app.domain.study_plan import (
+    BookOverviewOutput,
+    BookSectionInput,
+    ErcaPhase,
+    ErcaStudyPlanOutput,
+    ScopeSummaryOutput,
+    StudyPlanOverviewRequest,
+    StudyPlanTurnRequest,
+    TurnIntentOutput,
+)
+from app.graphs.study_plan import graph as study_plan_graph
+
+
+class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
+    def test_topology_contains_all_conversational_nodes(self):
+        drawable = study_plan_graph.get_graph()
+        expected = {
+            "generate_book_overview",
+            "classify_turn",
+            "request_scope_chunks",
+            "summarize_slice",
+            "generate_erca_plan",
+            "revise_erca_plan",
+            "answer_conversation",
+        }
+        self.assertTrue(expected.issubset(set(drawable.nodes.keys())))
+
+    @patch("app.infrastructure.llm.build_llm")
+    async def test_full_erca_conversational_flow_with_refutation_loop(self, build_llm):
+        def make_structured_mock(schema_cls, include_raw=True):
+            runner = MagicMock()
+            raw_msg = MagicMock()
+            raw_msg.usage_metadata = {"input_tokens": 120, "output_tokens": 60, "total_tokens": 180}
+
+            async def _fake_ainvoke(messages):
+                prompt_text = str(messages[-1].content)
+                prompt_lower = prompt_text.lower()
+                if schema_cls is BookOverviewOutput:
+                    parsed = BookOverviewOutput(
+                        subject_area="Ciencias Naturales",
+                        description="Explora el ciclo del agua, ecosistemas y energía.",
+                        welcome_message="Este libro trata sobre Ciencias Naturales. ¿Qué unidad o páginas deseas planificar?",
+                    )
+                elif schema_cls is TurnIntentOutput:
+                    if "páginas 10 a 20" in prompt_lower:
+                        parsed = TurnIntentOutput(intent="select_scope", page_start=10, page_end=20)
+                    elif "no me parece" in prompt_lower and "plan erca actual generado: no" in prompt_lower:
+                        parsed = TurnIntentOutput(
+                            intent="revise_summary",
+                            feedback="Enfócate más en la condensación.",
+                        )
+                    elif "sí, genera el plan" in prompt_lower:
+                        parsed = TurnIntentOutput(intent="approve_summary")
+                    else:
+                        parsed = TurnIntentOutput(
+                            intent="revise_plan",
+                            feedback="Cambia la fase de Experiencia por un experimento grupal.",
+                        )
+                elif schema_cls is ScopeSummaryOutput:
+                    is_rev = "Enfócate más en la condensación" in prompt_text
+                    parsed = ScopeSummaryOutput(
+                        scope_label="Págs. 10–20 · Ciclo del agua",
+                        key_topics=["Evaporación", "Condensación"],
+                        summary_text=(
+                            "Resumen refinado con énfasis en condensación."
+                            if is_rev
+                            else "Resumen inicial de evaporación y precipitación."
+                        ),
+                        assistant_message="Aquí tienes el resumen. ¿Te parece bien para generar el plan ERCA?",
+                    )
+                elif schema_cls is ErcaStudyPlanOutput:
+                    is_rev = "experimento grupal" in prompt_text
+                    parsed = ErcaStudyPlanOutput(
+                        title="Plan ERCA · Ciclo del Agua",
+                        methodology="ERCA",
+                        subject_area="Ciencias Naturales",
+                        scope_label="Págs. 10–20",
+                        estimated_duration="90 minutos",
+                        learning_objectives=["Explicar las fases del ciclo del agua."],
+                        phases=[
+                            ErcaPhase(
+                                phase="Experiencia",
+                                objective="Activar saberes previos.",
+                                duration_minutes=20,
+                                activities=[
+                                    "Experimento grupal con vapor y vaso frío."
+                                    if is_rev
+                                    else "Observación guiada de lluvia."
+                                ],
+                                resources=["Pág. 10"],
+                                evidence="Bitácora grupal",
+                            ),
+                            ErcaPhase(
+                                phase="Reflexión",
+                                objective="Analizar cambios de estado.",
+                                duration_minutes=15,
+                                activities=["Preguntas guiadas en plenaria."],
+                                resources=["Pág. 12"],
+                                evidence="Mapa de hipótesis",
+                            ),
+                            ErcaPhase(
+                                phase="Conceptualización",
+                                objective="Formalizar fases.",
+                                duration_minutes=30,
+                                activities=["Lectura compartida y esquema."],
+                                resources=["Págs. 14–17"],
+                                evidence="Esquema conceptual",
+                            ),
+                            ErcaPhase(
+                                phase="Aplicación",
+                                objective="Transferir a un caso real.",
+                                duration_minutes=25,
+                                activities=["Resolver caso de sequía local."],
+                                resources=["Págs. 18–20"],
+                                evidence="Propuesta escrita",
+                            ),
+                        ],
+                        assessment_strategy="Rúbrica formativa por fase ERCA.",
+                        assistant_message="Plan ERCA actualizado." if is_rev else "Plan ERCA generado.",
+                    )
+                else:
+                    raise AssertionError(f"Schema inesperado: {schema_cls}")
+                return {"raw": raw_msg, "parsed": parsed}
+
+            runner.ainvoke = AsyncMock(side_effect=_fake_ainvoke)
+            return runner
+
+        fake_llm = MagicMock()
+        fake_llm.with_structured_output.side_effect = make_structured_mock
+        build_llm.return_value = fake_llm
+
+        sections = [BookSectionInput(id=1, title="Unidad 1: El agua", page_start=10, page_end=20)]
+        thread_id = "study-plan-test-1"
+
+        # 1. Book overview
+        ov = await study_plan_api.run_study_plan_overview(
+            StudyPlanOverviewRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                page_count=40,
+                sections=sections,
+                sample_excerpt="[Página 10] El ciclo del agua...",
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(ov["stage"], "awaiting_scope")
+        self.assertIn("Ciencias Naturales", ov["book_summary"])
+
+        # 2. User selects page range -> graph returns fetch_scope
+        t1 = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="awaiting_scope",
+                page_count=40,
+                sections=sections,
+                user_message="Quiero trabajar de las páginas 10 a 20",
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(t1["action"], "fetch_scope")
+        self.assertEqual(t1["page_start"], 10)
+        self.assertEqual(t1["page_end"], 20)
+
+        # 3. Portal fetches chunks and calls turn with resolved_scope=True -> summary generated
+        t1_sum = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="awaiting_scope",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                user_message="Quiero trabajar de las páginas 10 a 20",
+                resolved_scope=True,
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(t1_sum["stage"], "awaiting_summary_approval")
+        self.assertIn("Resumen inicial", t1_sum["scope_summary"])
+
+        # 4. User refutes summary
+        t2 = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="awaiting_summary_approval",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                scope_summary=t1_sum["scope_summary"],
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                user_message="No me parece, enfócate más en la condensación.",
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(t2["stage"], "awaiting_summary_approval")
+        self.assertIn("énfasis en condensación", t2["scope_summary"])
+
+        # 5. User approves summary -> ERCA plan generated
+        t3 = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="awaiting_summary_approval",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                scope_summary=t2["scope_summary"],
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                user_message="Sí, genera el plan ERCA.",
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(t3["stage"], "plan_generated")
+        self.assertTrue(t3["plan_updated"])
+        self.assertEqual(len(t3["plan_json"]["phases"]), 4)
+
+        # 6. User refutes generated ERCA plan -> refined v2
+        t4 = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="plan_generated",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                scope_summary=t2["scope_summary"],
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                current_plan=t3["plan_json"],
+                user_message="Cambia la fase de Experiencia por un experimento grupal.",
+                thread_id=thread_id,
+            )
+        )
+        self.assertTrue(t4["plan_updated"])
+        self.assertIn("Experimento grupal", t4["plan_json"]["phases"][0]["activities"][0])

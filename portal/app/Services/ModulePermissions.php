@@ -36,7 +36,7 @@ class ModulePermissions
     {
         return [
             self::EVALUATIONS => 'Evaluaciones y Enlaces',
-            self::LIBRARY => 'Biblioteca e IA (Documentos, Generador de preguntas y Rúbricas)',
+            self::LIBRARY => 'Biblioteca e IA (Documentos, Planes de estudio y Rúbricas)',
             self::STUDENT_GROUPS => 'Grupos de Estudiantes (Padrones y carga masiva)',
             self::MONITORING => 'Supervisión y Consumo IA (Grupos y Consumo API)',
         ];

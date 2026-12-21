@@ -6,6 +6,8 @@ use App\Filament\Pages\MaterialPage;
 
 class QuestionGenerator extends MaterialPage
 {
+    protected static bool $shouldRegisterNavigation = false;
+
     protected static ?string $navigationIcon = 'heroicon-o-sparkles';
 
     protected static ?string $title = 'Generador de preguntas';

@@ -1,0 +1,95 @@
+services:
+  agents:
+    build:
+      context: ./agents
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: ./agents/.env
+        required: false
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:${AGENTS_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 2); s.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - educa
+
+  vision:
+    build:
+      context: ./vision
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: ./vision/.env
+        required: false
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:${VISION_PORT:-8002}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 2); s.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - educa
+
+  portal:
+    build:
+      context: ./portal
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: ./portal/.env
+        required: false
+    environment:
+      PORT: "8080"
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      AGENTS_URL: http://agents:8000
+      VISION_URL: http://vision:8000
+      DB_CONNECTION: pgsql
+      DB_URL: ""
+      DB_HOST: ${SUPABASE_DB_HOST:-host.docker.internal}
+      DB_PORT: "${SUPABASE_DB_PORT:-54422}"
+      DB_DATABASE: ${SUPABASE_DB_NAME:-postgres}
+      DB_USERNAME: ${SUPABASE_DB_USER:-postgres}
+      DB_SCHEMA: public,extensions
+      DB_SSLMODE: prefer
+      SUPABASE_URL: ${SUPABASE_DOCKER_URL:-http://host.docker.internal:54421}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-8080}:8080"
+    volumes:
+      - references:/app/storage/app/private
+      - portal_public:/app/storage/app/public
+    depends_on:
+      agents:
+        condition: service_started
+      vision:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1:8080/up\") === false ? 1 : 0);'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - educa
+
+volumes:
+  references:
+  portal_public:
+
+networks:
+  educa:
+    name: educa-services
