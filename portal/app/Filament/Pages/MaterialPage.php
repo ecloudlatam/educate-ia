@@ -411,7 +411,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                                 'extract_images' => true,
                                 'group_id' => $groupId,
                             ]);
-                        } catch (\Throwable) {
+                        } catch (\Throwable $e) {
+                            report($e);
                             Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración del servicio de ingesta.')->send();
 
                             return;

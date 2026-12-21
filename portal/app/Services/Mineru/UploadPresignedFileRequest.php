@@ -17,7 +17,7 @@ final class UploadPresignedFileRequest extends SoloRequest implements HasBody
 
     protected Method $method = Method::PUT;
 
-    protected int $requestTimeout = 180;
+    protected int $requestTimeout = 300;
 
     /**
      * @param  resource|string  $payload
@@ -30,6 +30,16 @@ final class UploadPresignedFileRequest extends SoloRequest implements HasBody
     public function resolveEndpoint(): string
     {
         return $this->uploadUrl;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function defaultHeaders(): array
+    {
+        // Prevent Guzzle from auto-guessing Content-Type (e.g. application/octet-stream for Livewire .bin temp files),
+        // which breaks Aliyun OSS pre-signed URL signatures signed with an empty Content-Type.
+        return ['Content-Type' => ''];
     }
 
     protected function defaultBody(): mixed

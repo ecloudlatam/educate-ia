@@ -48,7 +48,7 @@ class DocumentIngestionTest extends TestCase
                 'data' => ['batch_id' => 'batch-saloon-1', 'file_urls' => ['https://oss.mineru.test/put-1']],
             ]),
             UploadPresignedFileRequest::class => function ($pending) use (&$putHasContentType) {
-                $putHasContentType = $pending->headers()->get('Content-Type') !== null;
+                $putHasContentType = (string) ($pending->headers()->get('Content-Type') ?? '') !== '';
 
                 return MockResponse::make('', 200);
             },
