@@ -29,6 +29,7 @@
         .reader-body th{background:#edf5f2;color:#123c40;font-weight:650}
         .reader-body tr:nth-child(even) td{background:#fafcfb}
         .reader-body td:empty{min-width:10rem;height:2.4rem}
+        .reader-body img{max-width:100%;max-height:32rem;height:auto;border-radius:.6rem;border:1px solid #d8e4df;margin:.85rem 0;display:block;background:#fff}
         .meta{color:#516874;font-size:.85rem;margin:.8rem 0}.muted{color:#60727a}summary{cursor:pointer}
         @media(max-width:760px){main{display:block}aside{position:static;max-height:36vh;margin-bottom:1rem}}
     </style>

@@ -57,12 +57,29 @@ final class BookReader
         $analysis = json_decode($current->analysis, true, 512, JSON_THROW_ON_ERROR);
         $path = DB::table('book_chunks')->where('material_id', $id)->where('page_number', $page)
             ->orderBy('position')->pluck('heading_path')->filter()->unique()->implode(' · ');
+        $imageMap = $this->materialImageMap($id);
 
         return compact('page', 'sections', 'hits', 'total', 'query', 'offset', 'path') + [
             'previous' => $pages[$position-1] ?? null, 'next' => $pages[$position+1] ?? null,
             'printed' => $this->printed($analysis),
-            'segments' => $this->segments($current->markdown, $analysis, renderHtml: true, query: $query),
+            'segments' => $this->segments($current->markdown, $analysis, renderHtml: true, query: $query, imageMap: $imageMap),
         ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function materialImageMap(int $materialId): array
+    {
+        $map = [];
+        foreach (DB::table('book_images')->where('material_id', $materialId)->get(['id', 'filename']) as $image) {
+            $base = strtolower(basename((string) $image->filename));
+            if ($base !== '') {
+                $map[$base] = route('library.image', ['image' => (int) $image->id], false);
+            }
+        }
+
+        return $map;
     }
 
     private function printed(array $analysis): ?string
@@ -72,7 +89,10 @@ final class BookReader
         return preg_match('/^[1-9][0-9]{0,4}$/D', $footer) ? $footer : null;
     }
 
-    private function segments(string $markdown, array $analysis, bool $renderHtml = false, string $query = ''): array
+    /**
+     * @param  array<string, string>  $imageMap
+     */
+    private function segments(string $markdown, array $analysis, bool $renderHtml = false, string $query = '', array $imageMap = []): array
     {
         $lines = preg_split('/\R/u', $markdown);
         $parts = $analysis['segments'];
@@ -83,17 +103,35 @@ final class BookReader
             $parts[$i]['title'] = $this->plainText((string) ($part['title'] ?? ''));
             $parts[$i]['topic'] = $this->plainText((string) ($part['topic'] ?? ''));
             if ($renderHtml) {
-                $parts[$i]['html'] = $this->renderHtml($raw, $part['action'] === 'skip' ? '' : $query);
+                $parts[$i]['html'] = $this->renderHtml($raw, $part['action'] === 'skip' ? '' : $query, $imageMap);
             }
         }
 
         return $parts;
     }
 
-    private function renderHtml(string $markdown, string $query = ''): string
+    /**
+     * @param  array<string, string>  $imageMap
+     */
+    private function renderHtml(string $markdown, string $query = '', array $imageMap = []): string
     {
         if (trim($markdown) === '') {
             return '';
+        }
+
+        if ($imageMap !== []) {
+            $markdown = preg_replace_callback(
+                '/!\[([^\]]*)\]\(([^)\s]+)\)/u',
+                function (array $matches) use ($imageMap): string {
+                    $base = strtolower(basename($matches[2]));
+                    if (! isset($imageMap[$base])) {
+                        return $matches[0];
+                    }
+
+                    return '!['.$matches[1].']('.$imageMap[$base].')';
+                },
+                $markdown,
+            ) ?? $markdown;
         }
 
         $converted = (string) $this->markdownConverter()->convert($markdown)->getContent();
@@ -156,6 +194,9 @@ final class BookReader
             ->allowElement('th', ['colspan', 'rowspan', 'scope'])
             ->allowElement('td', ['colspan', 'rowspan'])
             ->allowElement('caption')
+            ->allowElement('img', ['src', 'alt', 'title'])
+            ->allowRelativeMedias(true)
+            ->allowMediaSchemes([])
             ->allowElement('a', ['href', 'title'])
             ->allowLinkSchemes(['http', 'https', 'mailto'])
             ->forceAttribute('a', 'rel', 'noopener noreferrer')
@@ -182,6 +223,19 @@ final class BookReader
         $body = $dom->getElementsByTagName('body')->item(0);
         if (!$body) {
             return $html;
+        }
+
+        $images = [];
+        foreach ($dom->getElementsByTagName('img') as $img) {
+            $images[] = $img;
+        }
+        foreach ($images as $img) {
+            $src = trim($img->getAttribute('src'));
+            if (! str_starts_with($src, '/biblioteca/imagenes/')) {
+                $img->parentNode?->removeChild($img);
+                continue;
+            }
+            $img->setAttribute('loading', 'lazy');
         }
 
         $tables = [];

@@ -14,7 +14,7 @@ class IngestionClient
             throw new \RuntimeException('Respuesta de ingesta inválida');
         }
         if ($usage = $response['usage'] ?? null) {
-            if (isset($usage['response_payload']['pages_ok'])) {
+            if (($usage['provider'] ?? null) === 'llamaparse' && isset($usage['response_payload']['pages_ok'])) {
                 $usage['credits_used'] = $usage['response_payload']['pages_ok']
                     * ApiUsageLogger::llamaCreditsPerPage($usage['model']);
             }

@@ -14,9 +14,10 @@ $conn->unprepared('
     CREATE TABLE book_page_analyses (id INTEGER PRIMARY KEY, material_id INTEGER, revision TEXT,
         page_number INTEGER, markdown TEXT, analysis TEXT, model TEXT, active INTEGER DEFAULT 0,
         UNIQUE(material_id,revision,page_number));
-    CREATE TABLE materials (id INTEGER PRIMARY KEY, parse_job TEXT, page_count INTEGER, updated_at TEXT);
+    CREATE TABLE materials (id INTEGER PRIMARY KEY, parse_job TEXT, parse_options TEXT, page_count INTEGER, updated_at TEXT);
     INSERT INTO materials (id, parse_job) VALUES (1, "sample-job");
-    CREATE TABLE book_images (id INTEGER PRIMARY KEY, material_id INTEGER, page_number INTEGER);
+    CREATE TABLE book_images (id INTEGER PRIMARY KEY, material_id INTEGER, section_id INTEGER, page_number INTEGER,
+        filename TEXT, storage_path TEXT, mime_type TEXT, size_bytes INTEGER, caption TEXT, created_at TEXT);
     CREATE TABLE book_sections (id INTEGER PRIMARY KEY, material_id INTEGER, parent_id INTEGER,
         position INTEGER, level INTEGER, title TEXT, page_start INTEGER, page_end INTEGER,
         char_count INTEGER, token_estimate INTEGER);
@@ -85,5 +86,66 @@ $source = $api->handle('upload', [], $plain)['result'];
 if ($source['document'] !== $original || $source['body'] !== '' || isset($source['expected'])
     || isset($done['result']['expected']) || isset($done['result']['body'])) {
     throw new RuntimeException('Se convirtió un documento en cuestionario');
+}
+
+// End-to-end MinerU v4 smoke test (batch upload -> raw PUT -> ZIP -> content_list + images)
+$mineruZipPath = tempnam(sys_get_temp_dir(), 'mineru_smoke_');
+$zip = new ZipArchive();
+$zip->open($mineruZipPath, ZipArchive::OVERWRITE);
+$zip->addFromString('book_content_list.json', json_encode([
+    ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
+    ['type' => 'image', 'img_path' => 'images/fig_01.png', 'image_caption' => ['Esquema de leyenda'], 'page_idx' => 0],
+    ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>', 'page_idx' => 0],
+    ['type' => 'discarded', 'text' => '107', 'page_idx' => 0],
+], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+$zip->addFromString('images/fig_01.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
+$zip->close();
+$mineruZipBytes = file_get_contents($mineruZipPath);
+@unlink($mineruZipPath);
+
+$mineruHttp = new Factory();
+$mineruHttp->preventStrayRequests();
+$putHasContentType = null;
+$mineruHttp->fake([
+    'generativelanguage.googleapis.com/*' => $mineruHttp->sequence()->push(decision([[1, 'chapter', 'Escritura creativa']])),
+    'mineru.net/api/v4/file-urls/batch' => $mineruHttp->response([
+        'code' => 0,
+        'msg' => 'ok',
+        'data' => ['batch_id' => 'batch-mineru-1', 'file_urls' => ['https://oss.mineru.test/upload-1']],
+    ]),
+    'oss.mineru.test/upload-1' => function ($req) use (&$putHasContentType, $mineruHttp) {
+        $putHasContentType = $req->hasHeader('Content-Type');
+        return $mineruHttp->response('', 200);
+    },
+    'mineru.net/api/v4/extract-results/batch/batch-mineru-1' => $mineruHttp->sequence()
+        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'running']]]])
+        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/result.zip']]]]),
+    'cdn.mineru.test/result.zip' => $mineruHttp->response($mineruZipBytes, 200, ['Content-Type' => 'application/zip']),
+]);
+$mineruStorage = sys_get_temp_dir().'/mineru_smoke_storage_'.bin2hex(random_bytes(4));
+$mineruApi = new Api($conn, $mineruHttp, '', $mineruStorage, new Ingestion\PageInterpreter($mineruHttp, 'test', 'test'), 'mineru-key');
+$mineruUpload = $mineruApi->handle('upload', ['tier' => 'vlm', 'extract_images' => true], $file);
+if ($putHasContentType !== false || $mineruUpload['result']['parse_job'] !== 'mineru:batch-mineru-1') {
+    throw new RuntimeException('Fallo en subida MinerU');
+}
+$conn->table('materials')->insert([
+    'id' => 2,
+    'parse_job' => $mineruUpload['result']['parse_job'],
+    'parse_options' => $mineruUpload['result']['parse_options'],
+]);
+$mineruTask = ['materialId' => 2, 'job' => 'mineru:batch-mineru-1'];
+if ($mineruApi->handle('result', $mineruTask)['result'] !== null) {
+    throw new RuntimeException('Estado pendiente de MinerU no reconocido');
+}
+$mineruDone = $mineruApi->handle('result', $mineruTask);
+$savedImg = $conn->table('book_images')->where('material_id', 2)->first();
+$analysisRow = $conn->table('book_page_analyses')->where('material_id', 2)->first();
+if ($mineruDone['result']['page_count'] !== 1
+    || $mineruDone['result']['images_count'] !== 1
+    || $mineruDone['usage']['provider'] !== 'mineru'
+    || ! $savedImg || $savedImg->filename !== 'fig_01.png' || (int) $savedImg->page_number !== 1
+    || ! $analysisRow || ! str_contains((string) $analysisRow->markdown, '![](images/fig_01.png)') && ! str_contains((string) $analysisRow->markdown, '](images/fig_01.png)')
+    || ! str_contains((string) $analysisRow->markdown, '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>')) {
+    throw new RuntimeException('Extracción MinerU incompleta');
 }
 echo "OK\n";

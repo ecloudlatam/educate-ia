@@ -508,6 +508,85 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->actingAs($outsider)->get($url)->assertNotFound();
     }
 
+    public function test_mineru_extracts_pages_tables_and_renders_real_images_in_reader(): void
+    {
+        Storage::fake('local');
+        config(['exam.mineru_key' => 'mineru-test-key']);
+        $this->fakePageDecisions([['chapter', 'Escritura creativa']]);
+
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant, 'teacher');
+        $fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_portal_');
+        $zip = new \ZipArchive();
+        $zip->open($tmpZip, \ZipArchive::OVERWRITE);
+        $zip->addFromString('book_content_list.json', json_encode([
+            ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
+            ['type' => 'image', 'img_path' => 'images/diagrama_leyenda.png', 'image_caption' => ['Esquema de la leyenda'], 'page_idx' => 0],
+            ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>', 'page_idx' => 0],
+            ['type' => 'text', 'text' => '![Externo](https://evil.example.com/pixel.png) <img src="https://evil.example.com/x.png" onerror="alert(1)">', 'page_idx' => 0],
+            ['type' => 'discarded', 'text' => '107', 'page_idx' => 0],
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        $zip->addFromString('images/diagrama_leyenda.png', $fakePng);
+        $zip->close();
+        $zipBytes = (string) file_get_contents($tmpZip);
+        @unlink($tmpZip);
+
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $teacher->id,
+            'kind' => 'questions',
+            'usage_mode' => 'source_document',
+            'title' => 'Libro Lengua MinerU',
+            'body' => '',
+            'parse_job' => 'mineru:batch-109',
+            'parse_options' => json_encode(['provider' => 'mineru', 'model_version' => 'vlm', 'extract_images' => true]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            'mineru.net/api/v4/extract-results/batch/batch-109' => Http::response([
+                'code' => 0,
+                'data' => [
+                    'extract_result' => [[
+                        'state' => 'done',
+                        'full_zip_url' => 'https://cdn.mineru.test/book-109.zip',
+                    ]],
+                ],
+            ]),
+            'cdn.mineru.test/book-109.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
+        ]);
+
+        $material = DB::table('materials')->find($materialId);
+        $result = app(\App\Services\Questionnaire::class)->result('mineru:batch-109', $material);
+        $this->assertNotNull($result);
+        $this->assertSame(1, $result['page_count']);
+        $this->assertSame(1, $result['images_count']);
+
+        $image = DB::table('book_images')->where('material_id', $materialId)->first();
+        $this->assertNotNull($image);
+        $this->assertSame('diagrama_leyenda.png', $image->filename);
+
+        $usage = DB::table('api_consumptions')->where('material_id', $materialId)->where('provider', 'mineru')->first();
+        $this->assertNotNull($usage);
+        $this->assertSame(0, (int) $usage->credits_used);
+
+        $expectedImgUrl = route('library.image', ['image' => $image->id], false);
+        $this->actingAs($teacher)->get(route('library.reader', $materialId))->assertOk()
+            ->assertSee('Número impreso detectado en el pie · 107')
+            ->assertSee('<h2>Escritura creativa</h2>', false)
+            ->assertSee('src="'.$expectedImgUrl.'"', false)
+            ->assertSee('loading="lazy"', false)
+            ->assertSee('<div class="table-wrap"><table><tbody><tr><td>¿Qué personajes participan?</td><td></td></tr></tbody></table></div>', false)
+            ->assertDontSee('evil.example.com')
+            ->assertDontSee('onerror=');
+
+        $this->actingAs($teacher)->get($expectedImgUrl)->assertOk()->assertHeader('Content-Type', 'image/png');
+    }
+
     public function test_book_indexer_excludes_editorial_front_matter_and_toc_pages_from_slice(): void
     {
         $tenant = $this->institution();

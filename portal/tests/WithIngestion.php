@@ -21,7 +21,14 @@ trait WithIngestion
         $this->app->instance(IngestionClient::class, new class extends IngestionClient {
             protected function send(string $operation, array $data, ?TemporaryUploadedFile $file): array
             {
-                $api = new Api(DB::connection(), Http::getFacadeRoot(), 'test', Storage::disk('local')->path(''), app(\Ingestion\PageInterpreter::class));
+                $api = new Api(
+                    DB::connection(),
+                    Http::getFacadeRoot(),
+                    'test',
+                    Storage::disk('local')->path(''),
+                    app(\Ingestion\PageInterpreter::class),
+                    (string) config('exam.mineru_key', ''),
+                );
 
                 return $api->handle($operation, $data, $file);
             }

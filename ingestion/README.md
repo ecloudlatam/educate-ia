@@ -4,7 +4,7 @@ Servicio HTTP independiente en PHP 8.4. Usa componentes de Illuminate instalados
 
 ## Configuración
 
-- Crea `ingestion/.env` desde `.env.example`. Configura una clave aleatoria privada `INGESTION_TOKEN` igual en el portal y en ingesta. La clave `LLAMA_CLOUD_API_KEY` solo se necesita en ingesta para PDF y DOCX.
+- Crea `ingestion/.env` desde `.env.example`. Configura una clave aleatoria privada `INGESTION_TOKEN` igual en el portal y en ingesta. Configura `MINERU_API_KEY` (token de `mineru.net`) para extraer PDF y DOCX con MinerU v4 (texto, tablas y figuras recortadas); `LLAMA_CLOUD_API_KEY` queda solo como respaldo heredado o para tareas anteriores.
 - Con Compose en la raíz, configura `DB_PASSWORD` en ingesta para la misma base que el portal. Los dos contenedores comparten el volumen privado de imágenes. El portal aplica las migraciones existentes.
 - Dentro de Compose el portal llama a `http://ingestion:8000`. Desde el equipo local usa `http://127.0.0.1:8003`. Para despliegues separados, define `INGESTION_URL` en el portal, configura `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` y monta el mismo directorio privado en `DOCUMENT_STORAGE`. Mantén el servicio en una red privada.
 - Para desarrollo sin Docker instala las dependencias con `composer install` en este directorio, exporta las variables de entorno y ejecuta `php -S 127.0.0.1:8003 index.php`. El servidor PHP no lee automáticamente el archivo .env.

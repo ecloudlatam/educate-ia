@@ -238,7 +238,7 @@ MERMAID;
 
         return $table
             ->heading('Historial detallado de llamadas y tokens')
-            ->description('Cada extracción de LlamaParse y cada nodo ejecutado en Gemini registra fecha, hora, grupo, envío, respuesta y consumo.')
+            ->description('Cada extracción documental (MinerU / LlamaParse) y cada nodo ejecutado en Gemini registra fecha, hora, grupo, envío, respuesta y consumo.')
             ->query(fn (): Builder => $this->scopedQuery())
             ->defaultSort('api_consumptions.id', 'desc')
             ->searchable()
@@ -319,6 +319,7 @@ MERMAID;
                     ->placeholder('Todos')
                     ->options([
                         'gemini' => 'Gemini (Grafo IA)',
+                        'mineru' => 'MinerU (Documentos / Imágenes)',
                         'llamaparse' => 'LlamaParse (Documentos / Imágenes)',
                     ])
                     ->query(fn (Builder $q, array $data): Builder => filled($data['value'] ?? null)

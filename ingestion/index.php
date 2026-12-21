@@ -34,8 +34,15 @@ try {
         'search_path' => 'public,extensions',
         'sslmode' => getenv('DB_SSLMODE') ?: 'prefer',
     ]);
-    $api = new Api($db->getConnection(), new Factory(), (string) getenv('LLAMA_CLOUD_API_KEY'),
-        getenv('DOCUMENT_STORAGE') ?: '/app/storage/app/private');
+    $api = new Api(
+        $db->getConnection(),
+        new Factory(),
+        (string) getenv('LLAMA_CLOUD_API_KEY'),
+        getenv('DOCUMENT_STORAGE') ?: '/app/storage/app/private',
+        null,
+        (string) getenv('MINERU_API_KEY'),
+        getenv('MINERU_BASE_URL') ?: 'https://mineru.net/api/v4',
+    );
     $file = $request->files->get('file');
     $data = $file ? json_decode($request->request->get('options'), true, 512, JSON_THROW_ON_ERROR) : $request->toArray();
     $response = new JsonResponse($api->handle(trim($request->getPathInfo(), '/'), $data, $file));

@@ -382,16 +382,16 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             ->required()
                             ->maxLength(150),
                         Select::make('tier')
-                            ->label('Modo de extracción LlamaParse')
+                            ->label('Modo de extracción MinerU')
                             ->options([
-                                'cost_effective' => 'Económico con tablas (3 créd./pág. · recomendado para libros escolares y universitarios)',
-                                'agentic' => 'Agéntico avanzado (10 créd./pág. · escaneos complejos o ecuaciones densas)',
+                                'vlm' => 'MinerU VLM (recomendado · máxima precisión en texto, tablas y figuras)',
+                                'pipeline' => 'MinerU Pipeline (rápido · DocLayout-YOLO + OCR clásico)',
                             ])
-                            ->default((string) config('exam.llama_tier', 'cost_effective'))
+                            ->default((string) config('exam.mineru_model', 'vlm'))
                             ->required(),
                         FileUpload::make('file')
                             ->label('TXT, PDF o DOCX (hasta 150 MB)')
-                            ->helperText('LlamaCloud extrae el contenido de los PDF y DOCX. Gemini interpreta cada página para construir el índice.')
+                            ->helperText('MinerU extrae texto, tablas y figuras reales de los PDF y DOCX. Gemini interpreta cada página para construir el índice.')
                             ->acceptedFileTypes([
                                 'text/plain',
                                 'application/pdf',
@@ -407,8 +407,8 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         $groupId = $library->resolveGroupId(null);
                         try {
                             $result = app(Questionnaire::class)->upload($data['file'], [
-                                'tier' => $data['tier'] ?? 'cost_effective',
-                                'extract_images' => false,
+                                'tier' => $data['tier'] ?? 'vlm',
+                                'extract_images' => true,
                                 'group_id' => $groupId,
                             ]);
                         } catch (\Throwable) {

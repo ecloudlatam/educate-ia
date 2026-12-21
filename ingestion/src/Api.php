@@ -14,6 +14,8 @@ final class Api
         private string $key,
         private string $storage,
         private ?PageInterpreter $interpreter = null,
+        private string $mineruKey = '',
+        private string $mineruBaseUrl = 'https://mineru.net/api/v4',
     ) {}
 
     public function handle(string $operation, array $data, ?UploadedFile $file = null): array
@@ -21,7 +23,15 @@ final class Api
         $indexer = new BookIndexer($this->db, $this->interpreter ?? new PageInterpreter(
             $this->http, (string) getenv('GEMINI_API_KEY'), getenv('GEMINI_MODEL') ?: 'gemini-2.5-flash'
         ));
-        $documents = new Documents($this->db, $this->http, $this->key, $this->storage, $indexer);
+        $documents = new Documents(
+            $this->db,
+            $this->http,
+            $this->key,
+            $this->storage,
+            $indexer,
+            $this->mineruKey,
+            $this->mineruBaseUrl,
+        );
         $id = (int) ($data['materialId'] ?? 0);
         $material = null;
         if ($operation !== 'upload' && ($operation !== 'result' || isset($data['materialId']))) {
