@@ -332,13 +332,7 @@ class PublicPracticeTest extends TestCase
         $zipBytes = (string) file_get_contents($tmp);
         @unlink($tmp);
 
-        Http::fake([
-            'mineru.net/api/v4/extract-results/batch/job' => Http::response([
-                'code' => 0,
-                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/doc.zip']]],
-            ]),
-            'cdn.mineru.test/doc.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
-        ]);
+        $this->fakeMineruZip($zipBytes);
         $parsed = app(Questionnaire::class)->result('job');
         $this->assertSame(["document" => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"], $parsed);
     }

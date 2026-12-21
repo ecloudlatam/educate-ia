@@ -91,13 +91,10 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $bookZipBytes = (string) file_get_contents($bookZipPath);
         @unlink($bookZipPath);
 
+        $this->fakeMineruZip($bookZipBytes);
+
         Http::preventStrayRequests();
         Http::fake([
-            'mineru.net/api/v4/extract-results/batch/job-book-300' => Http::response([
-                'code' => 0,
-                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/book-300.zip']]],
-            ]),
-            'cdn.mineru.test/book-300.zip' => Http::response($bookZipBytes, 200, ['Content-Type' => 'application/zip']),
             'generativelanguage.googleapis.com/*' => Http::sequence()
                 ->push([
                     'candidates' => [[
@@ -541,14 +538,8 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $zipBytes = (string) file_get_contents($tmpZip);
         @unlink($tmpZip);
 
+        $this->fakeMineruZip($zipBytes);
         Http::preventStrayRequests();
-        Http::fake([
-            'mineru.net/api/v4/extract-results/batch/batch-109' => Http::response([
-                'code' => 0,
-                'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/book-109.zip']]],
-            ]),
-            'cdn.mineru.test/book-109.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
-        ]);
 
         $material = DB::table('materials')->find($materialId);
         $result = app(\App\Services\Questionnaire::class)->result('batch-109', $material);

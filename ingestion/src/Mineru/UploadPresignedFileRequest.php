@@ -1,0 +1,46 @@
+<?php
+
+namespace Ingestion\Mineru;
+
+use Saloon\Contracts\Body\HasBody;
+use Saloon\Enums\Method;
+use Saloon\Http\SoloRequest;
+use Saloon\Traits\Body\HasStreamBody;
+use Saloon\Traits\Plugins\AlwaysThrowOnErrors;
+use Saloon\Traits\Plugins\HasTimeout;
+
+final class UploadPresignedFileRequest extends SoloRequest implements HasBody
+{
+    use AlwaysThrowOnErrors;
+    use HasStreamBody;
+    use HasTimeout;
+
+    protected Method $method = Method::PUT;
+
+    protected int $requestTimeout = 180;
+
+    /**
+     * @param  resource|string  $payload
+     */
+    public function __construct(
+        private string $uploadUrl,
+        private mixed $payload,
+    ) {}
+
+    public function resolveEndpoint(): string
+    {
+        return $this->uploadUrl;
+    }
+
+    protected function defaultBody(): mixed
+    {
+        if (is_resource($this->payload)) {
+            return $this->payload;
+        }
+        $stream = fopen('php://temp', 'rb+');
+        fwrite($stream, (string) $this->payload);
+        rewind($stream);
+
+        return $stream;
+    }
+}

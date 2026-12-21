@@ -4,7 +4,8 @@
         "php": "^8.4",
         "illuminate/database": "^13.0",
         "illuminate/http": "^13.0",
-        "guzzlehttp/guzzle": "^7.9"
+        "guzzlehttp/guzzle": "^7.9",
+        "saloonphp/saloon": "^4.5"
     },
     "autoload": {"psr-4": {"Ingestion\\": "src/"}}
 }

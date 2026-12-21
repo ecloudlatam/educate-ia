@@ -3,6 +3,13 @@
 use Illuminate\Database\Capsule\Manager;
 use Illuminate\Http\Client\Factory;
 use Ingestion\Api;
+use Ingestion\Mineru\CreateBatchUploadRequest;
+use Ingestion\Mineru\DownloadZipRequest;
+use Ingestion\Mineru\GetBatchResultRequest;
+use Ingestion\Mineru\MineruConnector;
+use Ingestion\Mineru\UploadPresignedFileRequest;
+use Saloon\Http\Faking\MockClient;
+use Saloon\Http\Faking\MockResponse;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 require dirname(__DIR__).'/vendor/autoload.php';
@@ -51,29 +58,39 @@ function decision(array $segments): array
     return ['candidates' => [['content' => ['parts' => [['text' => json_encode($data)]]]]]];
 }
 
-$putHasContentType = null;
 $http->fake([
     'generativelanguage.googleapis.com/*' => $http->sequence()
         ->push(decision([[1, 'skip', '']]))
         ->push(decision([[1, 'chapter', 'Álgebra'], [4, 'section', 'Ecuaciones']]))
         ->push(decision([[1, 'continue', '']]))
         ->push(decision([[8, 'chapter', 'Inválido']])),
-    'mineru.net/api/v4/file-urls/batch' => $http->response([
+]);
+
+$putHasContentType = null;
+$polls = 0;
+$mockClient = new MockClient([
+    CreateBatchUploadRequest::class => MockResponse::make([
         'code' => 0, 'msg' => 'ok',
         'data' => ['batch_id' => 'batch-mineru-1', 'file_urls' => ['https://oss.mineru.test/upload-1']],
     ]),
-    'oss.mineru.test/upload-1' => function ($req) use (&$putHasContentType, $http) {
-        $putHasContentType = $req->hasHeader('Content-Type');
-        return $http->response('', 200);
+    UploadPresignedFileRequest::class => function ($pending) use (&$putHasContentType) {
+        $putHasContentType = $pending->headers()->get('Content-Type') !== null;
+
+        return MockResponse::make('', 200);
     },
-    'mineru.net/api/v4/extract-results/batch/batch-mineru-1' => $http->sequence()
-        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'running']]]])
-        ->push(['code' => 0, 'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/result.zip']]]]),
-    'cdn.mineru.test/result.zip' => $http->response($zipBytes, 200, ['Content-Type' => 'application/zip']),
+    GetBatchResultRequest::class => function () use (&$polls) {
+        $polls++;
+
+        return $polls === 1
+            ? MockResponse::make(['code' => 0, 'data' => ['extract_result' => [['state' => 'running']]]])
+            : MockResponse::make(['code' => 0, 'data' => ['extract_result' => [['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/result.zip']]]]);
+    },
+    DownloadZipRequest::class => MockResponse::make($zipBytes, 200, ['Content-Type' => 'application/zip']),
 ]);
 
+$mineru = (new MineruConnector('mineru-test-key'))->withMockClient($mockClient);
 $storage = sys_get_temp_dir().'/mineru_smoke_'.bin2hex(random_bytes(4));
-$api = new Api($conn, $http, 'mineru-test-key', $storage, new Ingestion\PageInterpreter($http, 'test', 'test'));
+$api = new Api($conn, $http, 'mineru-test-key', $storage, new Ingestion\PageInterpreter($http, 'test', 'test'), $mineru);
 
 $tmp = tmpfile();
 fwrite($tmp, "%PDF-1.4\n%%EOF");

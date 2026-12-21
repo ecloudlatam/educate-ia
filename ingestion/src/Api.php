@@ -4,6 +4,7 @@ namespace Ingestion;
 
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\Client\Factory;
+use Ingestion\Mineru\MineruConnector;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 final class Api
@@ -14,6 +15,7 @@ final class Api
         private string $mineruKey,
         private string $storage,
         private ?PageInterpreter $interpreter = null,
+        private ?MineruConnector $mineru = null,
     ) {}
 
     public function handle(string $operation, array $data, ?UploadedFile $file = null): array
@@ -21,7 +23,7 @@ final class Api
         $indexer = new BookIndexer($this->db, $this->interpreter ?? new PageInterpreter(
             $this->http, (string) getenv('GEMINI_API_KEY'), getenv('GEMINI_MODEL') ?: 'gemini-2.5-flash'
         ));
-        $documents = new Documents($this->db, $this->http, $this->mineruKey, $this->storage, $indexer);
+        $documents = new Documents($this->db, $this->mineruKey, $this->storage, $indexer, $this->mineru);
         $id = (int) ($data['materialId'] ?? 0);
         $material = null;
         if ($operation !== 'upload' && ($operation !== 'result' || isset($data['materialId']))) {

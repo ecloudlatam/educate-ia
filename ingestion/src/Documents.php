@@ -3,34 +3,37 @@
 namespace Ingestion;
 
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Http\Client\Factory;
-use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Str;
+use Ingestion\Mineru\CreateBatchUploadRequest;
+use Ingestion\Mineru\DownloadZipRequest;
+use Ingestion\Mineru\GetBatchResultRequest;
+use Ingestion\Mineru\MineruConnector;
+use Ingestion\Mineru\UploadPresignedFileRequest;
+use Saloon\Http\Faking\MockClient;
+use Saloon\Http\SoloRequest;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 class Documents
 {
     public ?array $usage = null;
 
+    private MineruConnector $mineru;
+
     public function __construct(
         private ConnectionInterface $db,
-        private Factory $http,
         private string $mineruKey,
         private string $storage,
         private BookIndexer $indexer,
-        private string $baseUrl = 'https://mineru.net/api/v4',
-    ) {}
+        ?MineruConnector $mineru = null,
+    ) {
+        $this->mineru = $mineru ?? new MineruConnector($this->mineruKey);
+    }
 
-    private function client(int $timeout = 90): PendingRequest
+    private function sendSolo(SoloRequest $request): \Saloon\Http\Response
     {
-        if ($this->mineruKey === '') {
-            throw new \RuntimeException('Falta configurar MINERU_API_KEY en ingesta');
-        }
+        $mock = $this->mineru->getMockClient();
 
-        return $this->http->baseUrl(rtrim($this->baseUrl, '/'))
-            ->withToken($this->mineruKey)
-            ->acceptJson()
-            ->timeout($timeout);
+        return $mock instanceof MockClient ? $request->withMockClient($mock)->send() : $request->send();
     }
 
     /**
@@ -57,13 +60,11 @@ class Documents
         $language = (string) (getenv('MINERU_LANGUAGE') ?: 'latin');
 
         $startedAt = hrtime(true);
-        $batchRes = $this->client(60)->post('file-urls/batch', [
-            'enable_formula' => true,
-            'enable_table' => true,
-            'language' => $language,
-            'model_version' => $modelVersion,
-            'files' => [['name' => $file->getClientOriginalName(), 'data_id' => 'doc-'.bin2hex(random_bytes(8))]],
-        ])->throw();
+        $batchRes = $this->mineru->send(new CreateBatchUploadRequest(
+            filename: $file->getClientOriginalName(),
+            modelVersion: $modelVersion,
+            language: $language,
+        ));
 
         if (($batchRes->json('code') ?? -1) !== 0) {
             throw new \RuntimeException('MinerU rechazó la subida: '.(string) ($batchRes->json('msg') ?? 'error'));
@@ -77,8 +78,8 @@ class Documents
         $realPath = $file->getRealPath();
         $stream = $realPath && is_readable($realPath) ? fopen($realPath, 'rb') : null;
         try {
-            $body = $stream !== false && $stream !== null ? $stream : $file->getContent();
-            $this->http->timeout(180)->send('PUT', $uploadUrl, ['body' => $body])->throw();
+            $payload = $stream !== false && $stream !== null ? $stream : $file->getContent();
+            $this->sendSolo(new UploadPresignedFileRequest($uploadUrl, $payload));
         } finally {
             if (is_resource($stream)) {
                 fclose($stream);
@@ -120,7 +121,7 @@ class Documents
         $extractImages = (bool) ($options['extract_images'] ?? ($material !== null));
         $modelVersion = (string) ($options['tier'] ?? 'vlm');
 
-        $res = $this->client(90)->get('extract-results/batch/'.rawurlencode($job))->throw();
+        $res = $this->mineru->send(new GetBatchResultRequest($job));
         if (($res->json('code') ?? -1) !== 0) {
             throw new \RuntimeException('MinerU error: '.(string) ($res->json('msg') ?? 'error'));
         }
@@ -146,7 +147,7 @@ class Documents
         }
 
         try {
-            file_put_contents($tmpZip, $this->http->timeout(180)->get($zipUrl)->throw()->body());
+            file_put_contents($tmpZip, $this->sendSolo(new DownloadZipRequest($zipUrl))->body());
             ['pages' => $validPages, 'images' => $zipImages, 'meta' => $imageMeta] = $this->parseZip($tmpZip);
             if ($validPages === []) {
                 throw new \RuntimeException('MinerU no devolvió contenido extraíble.');
