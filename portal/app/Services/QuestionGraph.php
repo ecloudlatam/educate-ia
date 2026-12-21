@@ -75,7 +75,7 @@ class QuestionGraph
             throw new \RuntimeException('No se encontró el documento fuente en la biblioteca.');
         }
 
-        if (! DB::table('book_chunks')->where('material_id', $sourceId)->exists()) {
+        if (! $this->indexer->hasAnalysis($sourceId) && ! DB::table('book_chunks')->where('material_id', $sourceId)->exists()) {
             $seedText = trim((string) ($source->document ?: $source->body));
             if ($seedText !== '') {
                 $this->indexer->indexPlainText($sourceId, $seedText);

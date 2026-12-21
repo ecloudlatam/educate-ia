@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Filament\Pages\Workspace;
+use App\Services\BookReader;
 use App\Services\OralResults;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
@@ -353,6 +354,22 @@ class TeacherController extends Controller
         DB::table('attempts')->where('id', $attempt)->update($data);
 
         return back()->with('notice', 'Calificación guardada.');
+    }
+
+    public function bookReader(Request $request, int $material, BookReader $reader): Response
+    {
+        $this->tenant($request);
+        $scope = DB::table('materials')->where('id', $material)->where('kind', 'questions');
+        Practices::applyScope($scope, $request->user(), 'materials');
+        $book = $scope->firstOrFail();
+        $params = $request->validate([
+            'q' => 'nullable|string|max:160', 'page' => 'nullable|integer|min:1', 'offset' => 'nullable|integer|min:0',
+        ]);
+        $view = $reader->read($material, trim($params['q'] ?? ''), isset($params['page']) ? (int) $params['page'] : null,
+            (int) ($params['offset'] ?? 0));
+
+        return response()->view('library.reader', ['book' => $book] + $view)
+            ->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'no-referrer');
     }
 
     public function bookImage(Request $request, int $image): Response

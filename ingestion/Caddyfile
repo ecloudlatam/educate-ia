@@ -1,0 +1,10 @@
+{
+    frankenphp
+    order php_server before file_server
+}
+
+:8000 {
+    root * /app
+    rewrite * /index.php
+    php_server
+}

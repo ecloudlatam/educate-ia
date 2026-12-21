@@ -2,7 +2,8 @@
 
 return [
     'ecuador_key' => env('ECUADORAPI_KEY'),
-    'llama_key' => env('LLAMA_CLOUD_API_KEY'),
+    'ingestion_url' => env('INGESTION_URL', 'http://127.0.0.1:8003'),
+    'ingestion_token' => env('INGESTION_TOKEN'),
     'llama_tier' => env('LLAMA_PARSE_TIER') ?: 'cost_effective',
     'gemini_key' => env('GEMINI_API_KEY'),
     'gemini_model' => env('GEMINI_MODEL') ?: 'gemini-2.5-flash',

@@ -28,6 +28,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/attempts/{attempt}/pdf', [TeacherController::class, 'pdf'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.pdf');
     Route::post('/attempts/{attempt}/transcript', [TeacherController::class, 'transcript'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.transcript');
     Route::post('/attempts/{attempt}/grade', [TeacherController::class, 'grade'])->middleware(['can:attempts.review', 'can:module.evaluations'])->name('attempts.grade');
+    Route::get('/biblioteca/documentos/{material}/lector', [TeacherController::class, 'bookReader'])
+        ->whereNumber('material')->middleware('can:module.library')->name('library.reader');
     Route::get('/biblioteca/imagenes/{image}', [TeacherController::class, 'bookImage'])->middleware('can:module.library')->name('library.image');
     Route::get('/biblioteca/cuestionarios/{material}/pdf', [TeacherController::class, 'materialPdf'])->middleware('can:module.library')->name('library.questionnaire.pdf');
     Route::get('/biblioteca/cuestionarios/{material}/docx', [TeacherController::class, 'materialDocx'])->middleware('can:module.library')->name('library.questionnaire.docx');

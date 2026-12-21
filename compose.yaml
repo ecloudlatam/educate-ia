@@ -43,6 +43,26 @@ services:
     networks:
       - educa
 
+  ingestion:
+    build: ./ingestion
+    restart: unless-stopped
+    env_file:
+      - path: ./ingestion/.env
+        required: false
+    environment:
+      DB_HOST: ${SUPABASE_DB_HOST:-host.docker.internal}
+      DB_PORT: "${SUPABASE_DB_PORT:-54422}"
+      DB_DATABASE: ${SUPABASE_DB_NAME:-postgres}
+      DB_USERNAME: ${SUPABASE_DB_USER:-postgres}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${INGESTION_PORT:-8003}:8000"
+    volumes:
+      - references:/app/storage/app/private
+    networks:
+      - educa
+
   portal:
     build:
       context: ./portal
@@ -54,6 +74,7 @@ services:
     environment:
       PORT: "8080"
       APP_URL: ${APP_URL:-http://localhost:8080}
+      INGESTION_URL: http://ingestion:8000
       AGENTS_URL: http://agents:8000
       VISION_URL: http://vision:8000
       DB_CONNECTION: pgsql
@@ -73,6 +94,8 @@ services:
       - references:/app/storage/app/private
       - portal_public:/app/storage/app/public
     depends_on:
+      ingestion:
+        condition: service_started
       agents:
         condition: service_started
       vision:

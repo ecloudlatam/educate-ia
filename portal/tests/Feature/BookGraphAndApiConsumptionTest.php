@@ -18,6 +18,7 @@ use Tests\TestCase;
 class BookGraphAndApiConsumptionTest extends TestCase
 {
     use RefreshDatabase;
+    use \Tests\WithIngestion;
 
     private function member(int $tenant, string $role = 'teacher'): User
     {
@@ -34,9 +35,12 @@ class BookGraphAndApiConsumptionTest extends TestCase
 
     public function test_llamaparse_extracts_chapters_and_images_runs_question_graph_nodes_and_logs_api_consumption(): void
     {
+        $this->fakePageDecisions([
+            ['chapter', 'Capítulo 1: La Célula'], ['section', '1.1 Membrana Plasmática'], ['chapter', 'Capítulo 2: Genética Molecular'],
+        ]);
         Storage::fake('local');
         config([
-            'exam.llama_key' => 'llama-test-key',
+            'exam.internal_token' => null,
             'exam.gemini_key' => 'gemini-test-key',
             'exam.gemini_model' => 'gemini-2.5-flash',
         ]);
@@ -433,6 +437,33 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->assertSee('educa_question_graph');
     }
 
+    public function test_reader_searches_semantic_pages_and_respects_scope(): void
+    {
+        $tenant = $this->institution();
+        $teacher = $this->member($tenant, 'teacher');
+        $outsider = $this->member($this->institution(), 'teacher');
+        $id = DB::table('materials')->insertGetId([
+            'institution_id' => $tenant, 'user_id' => $teacher->id, 'kind' => 'questions',
+            'usage_mode' => 'source_document', 'title' => 'Libro de prueba', 'body' => '',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->fakePageDecisions([['skip', ''], ['chapter', 'Lengua y Cultura'], ['continue', '']]);
+        app(\App\Services\BookIndexer::class)->indexPages($id, [
+            ['page' => 13, 'markdown' => 'Índice impreso Lengua y Cultura'],
+            ['page' => 14, 'markdown' => 'El castellano <script>alert(1)</script>', 'footer' => '12'],
+            ['page' => 15, 'markdown' => 'Compara dos dialectos.', 'footer' => 'Editorial'],
+        ]);
+        $url = route('library.reader', $id);
+        $this->actingAs($teacher)->get($url.'?q=castellano')->assertOk()
+            ->assertSee('Pág. 14 del archivo')->assertSee('pie · 12')
+            ->assertSee('<mark>castellano</mark>', false)->assertDontSee('<script>', false)
+            ->assertSee('Siguiente');
+        $this->get($url.'?q=Lengua')->assertSee('1 página encontrada');
+        $this->get($url.'?page=15')->assertSee('dialectos')->assertDontSee('Número impreso');
+        $this->get($url.'?page=77')->assertNotFound();
+        $this->actingAs($outsider)->get($url)->assertNotFound();
+    }
+
     public function test_book_indexer_excludes_editorial_front_matter_and_toc_pages_from_slice(): void
     {
         $tenant = $this->institution();
@@ -448,6 +479,9 @@ class BookGraphAndApiConsumptionTest extends TestCase
         ]);
 
         $indexer = app(\App\Services\BookIndexer::class);
+        $this->fakePageDecisions([
+            ['skip', ''], ['skip', ''], ['skip', ''], ['chapter', 'Unidad 1: La comunicación oral y la argumentación'],
+        ]);
         $indexer->indexPages($materialId, [
             ['page' => 2, 'markdown' => "# Créditos\nISBN 978-9942-00-000-0. Derechos reservados. Prohibida su reproducción."],
             ['page' => 5, 'markdown' => "# Conoce tu libro\nEl Portafolio Mentor desarrollado por Maya Ediciones incluye libros de texto oficiales con respuestas, soporte técnico permanente y chatbot."],
@@ -483,6 +517,12 @@ class BookGraphAndApiConsumptionTest extends TestCase
         ]);
 
         $indexer = app(\App\Services\BookIndexer::class);
+        $this->fakePageDecisions([
+            ['skip', ''], ['skip', ''], ['skip', ''], ['skip', ''],
+            ['chapter', 'Unidad 1 Palabras para guardar las tradiciones'],
+            ['section', 'La tradición oral y la leyenda'], ['section', 'El diálogo y la escucha activa'],
+            ['continue', ''], ['chapter', 'Unidad 2 Leer para comprender el mundo'],
+        ]);
         $indexer->indexPages($materialId, [
             ['page' => 1, 'markdown' => "# LENGUA Y LITERATURA\n## LIBRO RESUELTO\n# 6"],
             ['page' => 5, 'markdown' => "## Maya Ediciones: sembrando educación en Ecuador\nPortafolio Mentor para docentes."],

@@ -42,7 +42,9 @@ class StudyPlanService
         $sampleSlice = $this->indexer->slice($materialId, [], 1, min($pageCount, 8));
         $sampleExcerpt = trim((string) ($sampleSlice['text'] ?? ''));
         if ($sampleExcerpt === '') {
-            $sampleExcerpt = mb_substr(trim((string) ($source->document ?: $source->body)), 0, 12000);
+            $sampleExcerpt = $this->indexer->hasAnalysis($materialId)
+                ? DB::table('book_chunks')->where('material_id', $materialId)->orderBy('position')->limit(5)->pluck('content')->implode("\n")
+                : mb_substr(trim((string) ($source->document ?: $source->body)), 0, 12000);
         }
 
         $threadId = 'study-plan-'.Str::uuid()->toString();
@@ -276,7 +278,7 @@ class StudyPlanService
 
     private function ensureIndexed(int $materialId, object $source): void
     {
-        if (! DB::table('book_chunks')->where('material_id', $materialId)->exists()) {
+        if (! $this->indexer->hasAnalysis($materialId) && ! DB::table('book_chunks')->where('material_id', $materialId)->exists()) {
             $seedText = trim((string) ($source->document ?: $source->body));
             if ($seedText !== '') {
                 $this->indexer->indexPlainText($materialId, $seedText);
