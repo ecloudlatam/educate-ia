@@ -310,11 +310,15 @@ async def summarize_slice(state: StudyPlanGraphState) -> dict[str, Any]:
     if parsed.key_topics:
         summary_block += "\nTemas clave: " + ", ".join(parsed.key_topics)
 
+    assistant_msg = (parsed.assistant_message or "").strip()
+    if parsed.summary_text.strip() and parsed.summary_text.strip()[:40].lower() not in assistant_msg.lower():
+        assistant_msg = f"{summary_block}\n\n{assistant_msg}".strip()
+
     return {
         "stage": "awaiting_summary_approval",
         "action": "reply",
         "scope_summary": summary_block,
-        "assistant_message": parsed.assistant_message,
+        "assistant_message": assistant_msg,
         "plan_updated": False,
         "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
         "traces": [
@@ -341,6 +345,52 @@ async def summarize_slice(state: StudyPlanGraphState) -> dict[str, Any]:
             )
         ],
     }
+
+
+def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = "") -> str:
+    lines: list[str] = []
+    title = str(plan_dict.get("title") or "Plan de estudio ERCA").strip()
+    scope = str(plan_dict.get("scope_label") or "").strip()
+    duration = str(plan_dict.get("estimated_duration") or "").strip()
+    header_meta = " · ".join(part for part in [scope, duration] if part)
+
+    lines.append(f"PLANIFICACIÓN ERCA: {title}")
+    if header_meta:
+        lines.append(header_meta)
+
+    objectives = [str(o).strip() for o in (plan_dict.get("learning_objectives") or []) if str(o).strip()]
+    if objectives:
+        lines.append("\nObjetivos de aprendizaje:")
+        for obj in objectives:
+            lines.append(f"• {obj}")
+
+    for idx, phase in enumerate(plan_dict.get("phases") or [], start=1):
+        name = str(phase.get("phase") or f"Fase {idx}").strip()
+        mins = phase.get("duration_minutes") or 15
+        lines.append(f"\n{idx}. {name.upper()} ({mins} min)")
+        objective = str(phase.get("objective") or "").strip()
+        if objective:
+            lines.append(f"Objetivo: {objective}")
+        activities = [str(a).strip() for a in (phase.get("activities") or []) if str(a).strip()]
+        if activities:
+            lines.append("Actividades:")
+            for act in activities:
+                lines.append(f"  - {act}")
+        resources = [str(r).strip() for r in (phase.get("resources") or []) if str(r).strip()]
+        if resources:
+            lines.append("Recursos: " + ", ".join(resources))
+        evidence = str(phase.get("evidence") or "").strip()
+        if evidence:
+            lines.append(f"Evidencia: {evidence}")
+
+    assessment = str(plan_dict.get("assessment_strategy") or "").strip()
+    if assessment:
+        lines.append(f"\nEvaluación:\n{assessment}")
+
+    if closing_note.strip():
+        lines.append(f"\n{closing_note.strip()}")
+
+    return "\n".join(lines)
 
 
 async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
@@ -370,6 +420,7 @@ async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
     prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(result.get("raw"))
 
     plan_dict = parsed.model_dump(exclude={"assistant_message"})
+    full_chat_plan = _format_erca_plan_for_chat(plan_dict, parsed.assistant_message)
 
     return {
         "stage": "plan_generated",
@@ -377,7 +428,7 @@ async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
         "plan_json": plan_dict,
         "current_plan": plan_dict,
         "plan_updated": True,
-        "assistant_message": parsed.assistant_message,
+        "assistant_message": full_chat_plan,
         "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
         "traces": [
             {
@@ -433,6 +484,7 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
     prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(result.get("raw"))
 
     plan_dict = parsed.model_dump(exclude={"assistant_message"})
+    full_chat_plan = _format_erca_plan_for_chat(plan_dict, parsed.assistant_message)
 
     return {
         "stage": "plan_generated",
@@ -440,7 +492,7 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
         "plan_json": plan_dict,
         "current_plan": plan_dict,
         "plan_updated": True,
-        "assistant_message": parsed.assistant_message,
+        "assistant_message": full_chat_plan,
         "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
         "traces": [
             {

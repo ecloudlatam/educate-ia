@@ -223,6 +223,9 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t3["stage"], "plan_generated")
         self.assertTrue(t3["plan_updated"])
         self.assertEqual(len(t3["plan_json"]["phases"]), 4)
+        self.assertIn("PLANIFICACIÓN ERCA:", t3["assistant_message"])
+        self.assertIn("EXPERIENCIA", t3["assistant_message"])
+        self.assertIn("APLICACIÓN", t3["assistant_message"])
 
         # 6. User refutes generated ERCA plan -> refined v2
         t4 = await study_plan_api.run_study_plan_turn(

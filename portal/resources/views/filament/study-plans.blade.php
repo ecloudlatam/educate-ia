@@ -1,4 +1,237 @@
 <x-filament-panels::page>
+    <style>
+        .sp-modal-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 1rem;
+            min-height: 68vh;
+        }
+        @media (min-width: 960px) {
+            .sp-modal-grid {
+                grid-template-columns: 5fr 7fr;
+                align-items: stretch;
+            }
+        }
+        .sp-panel {
+            display: flex;
+            flex-direction: column;
+            border: 1px solid #e2e8f0;
+            border-radius: 0.75rem;
+            background: #ffffff;
+            overflow: hidden;
+            height: 68vh;
+        }
+        .dark .sp-panel {
+            border-color: #334155;
+            background: #0f172a;
+        }
+        .sp-panel-sidebar {
+            background: #f8fafc;
+        }
+        .dark .sp-panel-sidebar {
+            background: #111827;
+        }
+        .sp-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding: 0.75rem 1rem;
+            border-bottom: 1px solid #e2e8f0;
+            font-size: 0.8rem;
+            color: #475569;
+            flex-shrink: 0;
+        }
+        .dark .sp-panel-header {
+            border-color: #334155;
+            color: #cbd5e1;
+        }
+        .sp-scroll-area {
+            flex: 1 1 auto;
+            overflow-y: auto;
+            padding: 1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        .sp-bubble-row {
+            display: flex;
+            width: 100%;
+        }
+        .sp-bubble-row.is-user {
+            justify-content: flex-end;
+        }
+        .sp-bubble-row.is-assistant {
+            justify-content: flex-start;
+        }
+        .sp-bubble {
+            max-width: 86%;
+            padding: 0.65rem 0.9rem;
+            border-radius: 1rem;
+            font-size: 0.875rem;
+            line-height: 1.5;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+            white-space: pre-line;
+        }
+        .sp-bubble.is-user {
+            background: #0d9488;
+            color: #ffffff;
+            border-bottom-right-radius: 0.25rem;
+        }
+        .sp-bubble.is-assistant {
+            background: #f1f5f9;
+            color: #0f172a;
+            border-bottom-left-radius: 0.25rem;
+        }
+        .dark .sp-bubble.is-assistant {
+            background: #1e293b;
+            color: #f1f5f9;
+        }
+        .sp-bubble-author {
+            font-size: 0.7rem;
+            font-weight: 700;
+            opacity: 0.8;
+            margin-bottom: 0.25rem;
+        }
+        .sp-quick-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            padding: 0.6rem 1rem;
+            border-top: 1px solid #e2e8f0;
+            background: #f8fafc;
+            flex-shrink: 0;
+        }
+        .dark .sp-quick-bar {
+            border-color: #334155;
+            background: #0b1220;
+        }
+        .sp-btn-approve {
+            background: #059669;
+            color: #ffffff;
+            border: none;
+            border-radius: 0.5rem;
+            padding: 0.45rem 0.8rem;
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .sp-btn-approve:hover {
+            background: #047857;
+        }
+        .sp-btn-refute {
+            background: #fef3c7;
+            color: #92400e;
+            border: 1px solid #f59e0b;
+            border-radius: 0.5rem;
+            padding: 0.45rem 0.8rem;
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .sp-btn-refute:hover {
+            background: #fde68a;
+        }
+        .sp-btn-neutral {
+            background: #e2e8f0;
+            color: #1e293b;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.5rem;
+            padding: 0.4rem 0.75rem;
+            font-size: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .sp-btn-neutral:hover {
+            background: #cbd5e1;
+        }
+        .dark .sp-btn-neutral {
+            background: #1e293b;
+            color: #e2e8f0;
+            border-color: #475569;
+        }
+        .sp-unit-btn {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            width: 100%;
+            text-align: left;
+            padding: 0.55rem 0.75rem;
+            border-radius: 0.5rem;
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            font-size: 0.78rem;
+            color: #1e293b;
+            cursor: pointer;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .sp-unit-btn:hover {
+            border-color: #0d9488;
+            background: #f0fdfa;
+        }
+        .dark .sp-unit-btn {
+            background: #1e293b;
+            border-color: #334155;
+            color: #e2e8f0;
+        }
+        .dark .sp-unit-btn:hover {
+            border-color: #14b8a6;
+            background: #134e4a;
+        }
+        .sp-chat-form {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.75rem 1rem;
+            border-top: 1px solid #e2e8f0;
+            background: #ffffff;
+            flex-shrink: 0;
+        }
+        .dark .sp-chat-form {
+            border-color: #334155;
+            background: #0f172a;
+        }
+        .sp-chat-input {
+            flex: 1 1 auto;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.5rem;
+            padding: 0.55rem 0.75rem;
+            font-size: 0.875rem;
+            background: #ffffff;
+            color: #0f172a;
+        }
+        .dark .sp-chat-input {
+            background: #1e293b;
+            border-color: #475569;
+            color: #f8fafc;
+        }
+        .sp-summary-box {
+            border: 1px solid #f59e0b;
+            background: #fffbeb;
+            color: #78350f;
+            border-radius: 0.5rem;
+            padding: 0.75rem;
+            font-size: 0.78rem;
+            line-height: 1.45;
+        }
+        .dark .sp-summary-box {
+            background: rgba(120, 53, 15, 0.25);
+            color: #fde68a;
+        }
+        .sp-phase-card {
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            border-radius: 0.5rem;
+            padding: 0.75rem;
+            font-size: 0.78rem;
+        }
+        .dark .sp-phase-card {
+            border-color: #334155;
+            background: #1e293b;
+        }
+    </style>
+
     {{ $this->table }}
 
     <x-filament::modal
@@ -19,127 +252,62 @@
             @endphp
 
             <x-slot name="heading">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <span class="font-semibold">{{ $plan->title }}</span>
-                        <span class="ml-2 inline-flex items-center rounded-md bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-950 dark:text-primary-300">
-                            {{ strtoupper($plan->methodology) }}
-                        </span>
-                        <span class="ml-1 inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                            {{ $stageLabel }}
-                        </span>
-                    </div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;">
+                    <span style="font-weight:700;">{{ $plan->title }}</span>
+                    <span style="background:#ccfbf1;color:#115e59;padding:0.15rem 0.5rem;border-radius:0.375rem;font-size:0.75rem;font-weight:700;">
+                        {{ strtoupper($plan->methodology) }}
+                    </span>
+                    <span style="background:#f1f5f9;color:#334155;padding:0.15rem 0.5rem;border-radius:0.375rem;font-size:0.75rem;font-weight:600;">
+                        {{ $stageLabel }}
+                    </span>
                 </div>
             </x-slot>
 
-            <div class="grid grid-cols-1 gap-4 lg:grid-cols-12" style="min-height: 66vh;">
-                {{-- Columna izquierda: Chat conversacional --}}
-                <div class="flex flex-col rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900 lg:col-span-7">
-                    <div class="flex items-center justify-between border-b border-gray-200 px-4 py-2.5 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                        <span><strong>Libro:</strong> {{ $plan->material?->title ?? '—' }}</span>
-                        <span><strong>Hilo:</strong> <code>{{ \Illuminate\Support\Str::limit($plan->thread_id, 22) }}</code></span>
-                    </div>
-
-                    <div
-                        class="flex-1 space-y-3 overflow-y-auto p-4"
-                        style="max-height: 50vh;"
-                        x-data
-                        x-init="$el.scrollTop = $el.scrollHeight"
-                        x-effect="$el.scrollTop = $el.scrollHeight"
-                    >
-                        @foreach ($plan->messages as $msg)
-                            <div class="flex {{ $msg->role === 'user' ? 'justify-end' : 'justify-start' }}">
-                                <div class="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm shadow-sm {{ $msg->role === 'user'
-                                    ? 'bg-primary-600 text-white'
-                                    : 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100' }}">
-                                    <div class="mb-1 text-[11px] font-semibold opacity-75">
-                                        {{ $msg->role === 'user' ? 'Docente' : 'Asistente Educa IA' }}
-                                    </div>
-                                    <div class="whitespace-pre-line leading-relaxed">{{ $msg->content }}</div>
-                                </div>
-                            </div>
-                        @endforeach
-
-                        <div wire:loading wire:target="sendChatMessage,useQuickPrompt" class="flex justify-start">
-                            <div class="rounded-2xl bg-gray-100 px-4 py-2.5 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-                                Procesando con el agente de planificación…
-                            </div>
+            <div class="sp-modal-grid">
+                {{-- COLUMNA IZQUIERDA: Índice del libro + Pestañas Plan ERCA / JSON --}}
+                <div class="sp-panel sp-panel-sidebar">
+                    <div class="sp-panel-header">
+                        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                            <button
+                                type="button"
+                                wire:click="$set('sidebarTab', 'index')"
+                                class="sp-btn-neutral"
+                                style="{{ $sidebarTab === 'index' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
+                            >
+                                Índice ({{ count($sections) }})
+                            </button>
+                            @if ($planJson)
+                                <button
+                                    type="button"
+                                    wire:click="$set('sidebarTab', 'plan')"
+                                    class="sp-btn-neutral"
+                                    style="{{ $sidebarTab === 'plan' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
+                                >
+                                    Plan ERCA v{{ $plan->version }}
+                                </button>
+                                <button
+                                    type="button"
+                                    wire:click="$set('sidebarTab', 'json')"
+                                    class="sp-btn-neutral"
+                                    style="{{ $sidebarTab === 'json' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
+                                >
+                                    JSON
+                                </button>
+                            @endif
                         </div>
                     </div>
 
-                    {{-- Acciones rápidas según la etapa --}}
-                    <div class="flex flex-wrap gap-2 border-t border-gray-100 px-4 py-2 dark:border-gray-800">
-                        @if ($plan->stage === 'awaiting_summary_approval')
-                            <button
-                                type="button"
-                                wire:click="useQuickPrompt('Sí, me parece bien el resumen. Genera la planificación con metodología ERCA.')"
-                                wire:loading.attr="disabled"
-                                class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-                            >
-                                Aprobar resumen y generar plan ERCA
-                            </button>
-                            <button
-                                type="button"
-                                wire:click="useQuickPrompt('No me parece del todo, quiero ajustar el enfoque del resumen.')"
-                                wire:loading.attr="disabled"
-                                class="rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-200"
-                            >
-                                Refutar resumen
-                            </button>
-                        @elseif ($plan->stage === 'plan_generated')
-                            <button
-                                type="button"
-                                wire:click="useQuickPrompt('Ajusta la fase de Experiencia para que sea una actividad grupal práctica de 15 minutos.')"
-                                wire:loading.attr="disabled"
-                                class="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200"
-                            >
-                                Ajustar fase Experiencia
-                            </button>
-                        @endif
-                    </div>
-
-                    {{-- Caja de mensaje --}}
-                    <form wire:submit.prevent="sendChatMessage" class="flex items-center gap-2 border-t border-gray-200 p-3 dark:border-gray-700">
-                        <input
-                            type="text"
-                            wire:model="chatInput"
-                            placeholder="{{ $plan->stage === 'awaiting_scope' ? 'Ej. Planifica de la página 10 a la 25 o la Unidad 1…' : 'Escribe tu respuesta, aprobación o refutación…' }}"
-                            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-primary-500 focus:outline-none dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-                        />
-                        <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="sendChatMessage">
-                            Enviar
-                        </x-filament::button>
-                    </form>
-                </div>
-
-                {{-- Columna derecha: Contexto del libro + Plan ERCA / JSON --}}
-                <div class="flex flex-col rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/60 lg:col-span-5" style="max-height: 66vh; overflow-y: auto;">
-                    <div class="mb-3 flex items-center justify-between">
-                        <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                            {{ $planJson ? 'Planificación ERCA (v' . $plan->version . ')' : 'Índice y contexto del libro' }}
-                        </h3>
-                        @if ($planJson)
-                            <button
-                                type="button"
-                                wire:click="$toggle('showJsonTab')"
-                                class="rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800"
-                            >
-                                {{ $showJsonTab ? 'Ver fases ERCA' : 'Ver JSON' }}
-                            </button>
-                        @endif
-                    </div>
-
-                    @if ($planJson && $showJsonTab)
-                        <pre class="overflow-x-auto rounded-lg bg-slate-900 p-3 text-xs leading-relaxed text-slate-100">{{ json_encode($planJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre>
-                    @elseif ($planJson)
-                        <div class="space-y-3 text-xs">
-                            <div class="rounded-lg bg-white p-3 shadow-sm dark:bg-gray-800">
-                                <div class="font-semibold text-gray-900 dark:text-white">{{ $planJson['title'] ?? $plan->title }}</div>
-                                <div class="mt-1 text-gray-600 dark:text-gray-300">
+                    <div class="sp-scroll-area">
+                        @if ($planJson && $sidebarTab === 'json')
+                            <pre style="margin:0;overflow:auto;border-radius:0.5rem;background:#0f172a;color:#e2e8f0;padding:0.85rem;font-size:0.75rem;line-height:1.5;">{{ json_encode($planJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre>
+                        @elseif ($planJson && $sidebarTab === 'plan')
+                            <div class="sp-phase-card">
+                                <div style="font-weight:700;font-size:0.85rem;">{{ $planJson['title'] ?? $plan->title }}</div>
+                                <div style="margin-top:0.25rem;opacity:0.8;">
                                     {{ $planJson['scope_label'] ?? '' }} · {{ $planJson['estimated_duration'] ?? '' }}
                                 </div>
                                 @if (! empty($planJson['learning_objectives']))
-                                    <ul class="mt-2 list-disc space-y-0.5 pl-4 text-gray-700 dark:text-gray-300">
+                                    <ul style="margin:0.5rem 0 0 1rem;list-style:disc;">
                                         @foreach ($planJson['learning_objectives'] as $obj)
                                             <li>{{ $obj }}</li>
                                         @endforeach
@@ -148,21 +316,21 @@
                             </div>
 
                             @foreach ($planJson['phases'] ?? [] as $phase)
-                                <div class="rounded-lg border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-800">
-                                    <div class="flex items-center justify-between">
-                                        <span class="font-semibold text-primary-700 dark:text-primary-300">{{ $phase['phase'] ?? '' }}</span>
-                                        <span class="text-[11px] text-gray-500">{{ $phase['duration_minutes'] ?? 15 }} min</span>
+                                <div class="sp-phase-card">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem;">
+                                        <span style="font-weight:700;color:#0d9488;">{{ $phase['phase'] ?? '' }}</span>
+                                        <span style="font-size:0.72rem;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} min</span>
                                     </div>
-                                    <p class="mt-1 text-gray-700 dark:text-gray-300">{{ $phase['objective'] ?? '' }}</p>
+                                    <div style="margin-bottom:0.35rem;">{{ $phase['objective'] ?? '' }}</div>
                                     @if (! empty($phase['activities']))
-                                        <ul class="mt-1.5 list-disc space-y-0.5 pl-4 text-gray-600 dark:text-gray-400">
+                                        <ul style="margin:0.25rem 0 0 1rem;list-style:disc;opacity:0.9;">
                                             @foreach ($phase['activities'] as $act)
                                                 <li>{{ $act }}</li>
                                             @endforeach
                                         </ul>
                                     @endif
                                     @if (! empty($phase['evidence']))
-                                        <div class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                                        <div style="margin-top:0.4rem;font-size:0.72rem;opacity:0.8;">
                                             <strong>Evidencia:</strong> {{ $phase['evidence'] }}
                                         </div>
                                     @endif
@@ -170,42 +338,126 @@
                             @endforeach
 
                             @if (! empty($planJson['assessment_strategy']))
-                                <div class="rounded-lg bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                                <div style="border-radius:0.5rem;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:0.75rem;font-size:0.78rem;">
                                     <strong>Evaluación:</strong> {{ $planJson['assessment_strategy'] }}
                                 </div>
                             @endif
-                        </div>
-                    @else
-                        @if ($plan->scope_summary)
-                            <div class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                                <div class="mb-1 font-semibold">Resumen del tramo actual</div>
-                                <div class="whitespace-pre-line">{{ $plan->scope_summary }}</div>
-                            </div>
-                        @endif
+                        @else
+                            @if ($plan->scope_summary)
+                                <div class="sp-summary-box">
+                                    <div style="font-weight:700;margin-bottom:0.25rem;">Resumen del tramo actual</div>
+                                    <div style="white-space:pre-line;">{{ $plan->scope_summary }}</div>
+                                </div>
+                            @endif
 
-                        @if ($sections !== [])
-                            <div class="space-y-1.5">
-                                <div class="text-xs font-medium text-gray-600 dark:text-gray-400">
-                                    Haz clic en una unidad para elegirla en el chat:
+                            @if ($sections !== [])
+                                <div style="font-size:0.75rem;font-weight:600;opacity:0.75;">
+                                    Haz clic en una unidad para trabajarla en el chat:
                                 </div>
                                 @foreach ($sections as $sec)
                                     <button
                                         type="button"
                                         wire:click="useQuickPrompt('Quiero trabajar la sección {{ addslashes($sec['title']) }} (páginas {{ $sec['page_start'] }} a {{ $sec['page_end'] }})')"
                                         wire:loading.attr="disabled"
-                                        class="flex w-full items-center justify-between rounded-lg border border-gray-200 bg-white px-3 py-2 text-left text-xs hover:border-primary-400 dark:border-gray-700 dark:bg-gray-800"
+                                        class="sp-unit-btn"
                                     >
-                                        <span class="truncate font-medium text-gray-800 dark:text-gray-200">{{ $sec['title'] }}</span>
-                                        <span class="ml-2 shrink-0 text-[11px] text-gray-500">págs. {{ $sec['page_start'] }}–{{ $sec['page_end'] }}</span>
+                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;">{{ $sec['title'] }}</span>
+                                        <span style="flex-shrink:0;font-size:0.72rem;opacity:0.7;">págs. {{ $sec['page_start'] }}–{{ $sec['page_end'] }}</span>
                                     </button>
                                 @endforeach
-                            </div>
-                        @else
-                            <p class="text-xs text-gray-500 dark:text-gray-400">
-                                Este libro no tiene unidades detectadas automáticamente. Escribe en el chat un rango de páginas (por ejemplo, «de la página 1 a la 10»).
-                            </p>
+                            @else
+                                <p style="font-size:0.8rem;opacity:0.75;">
+                                    Este libro no tiene unidades detectadas automáticamente. Escribe en el chat un rango de páginas (por ejemplo, «de la página 1 a la 10»).
+                                </p>
+                            @endif
                         @endif
+                    </div>
+                </div>
+
+                {{-- COLUMNA DERECHA: Chat conversacional sobre el libro --}}
+                <div class="sp-panel">
+                    <div class="sp-panel-header">
+                        <span><strong>Libro:</strong> {{ $plan->material?->title ?? '—' }}</span>
+                        <span><strong>Hilo:</strong> <code>{{ \Illuminate\Support\Str::limit($plan->thread_id, 22) }}</code></span>
+                    </div>
+
+                    <div
+                        class="sp-scroll-area"
+                        x-data
+                        x-init="$el.scrollTop = $el.scrollHeight"
+                        x-effect="$el.scrollTop = $el.scrollHeight"
+                    >
+                        @foreach ($plan->messages as $msg)
+                            <div class="sp-bubble-row {{ $msg->role === 'user' ? 'is-user' : 'is-assistant' }}">
+                                <div class="sp-bubble {{ $msg->role === 'user' ? 'is-user' : 'is-assistant' }}">
+                                    <div class="sp-bubble-author">
+                                        {{ $msg->role === 'user' ? 'Docente' : 'Asistente Educa IA' }}
+                                    </div>
+                                    <div>{{ $msg->content }}</div>
+                                </div>
+                            </div>
+                        @endforeach
+
+                        <div wire:loading wire:target="sendChatMessage,useQuickPrompt" class="sp-bubble-row is-assistant">
+                            <div class="sp-bubble is-assistant" style="font-size:0.78rem;opacity:0.8;">
+                                Procesando con el agente de planificación…
+                            </div>
+                        </div>
+                    </div>
+
+                    {{-- Acciones rápidas según la etapa --}}
+                    @if ($plan->stage === 'awaiting_summary_approval' || $plan->stage === 'plan_generated')
+                        <div class="sp-quick-bar">
+                            @if ($plan->stage === 'awaiting_summary_approval')
+                                <button
+                                    type="button"
+                                    wire:click="useQuickPrompt('Sí, me parece bien el resumen. Genera la planificación con metodología ERCA.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-approve"
+                                >
+                                    ✓ Aprobar resumen y generar plan ERCA
+                                </button>
+                                <button
+                                    type="button"
+                                    wire:click="useQuickPrompt('No me parece del todo, quiero ajustar el enfoque del resumen.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-refute"
+                                >
+                                    Refutar resumen
+                                </button>
+                            @elseif ($plan->stage === 'plan_generated')
+                                <button
+                                    type="button"
+                                    wire:click="useQuickPrompt('Ajusta la fase de Experiencia para que sea una actividad grupal práctica de 15 minutos.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-neutral"
+                                >
+                                    Ajustar fase Experiencia
+                                </button>
+                                <button
+                                    type="button"
+                                    wire:click="useQuickPrompt('Quiero trabajar otra unidad o rango de páginas del libro.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-neutral"
+                                >
+                                    Cambiar de unidad
+                                </button>
+                            @endif
+                        </div>
                     @endif
+
+                    {{-- Caja de mensaje --}}
+                    <form wire:submit.prevent="sendChatMessage" class="sp-chat-form">
+                        <input
+                            type="text"
+                            wire:model="chatInput"
+                            placeholder="{{ $plan->stage === 'awaiting_scope' ? 'Ej. Planifica de la página 10 a la 25 o elige una unidad a la izquierda…' : 'Escribe tu respuesta, aprobación o refutación…' }}"
+                            class="sp-chat-input"
+                        />
+                        <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="sendChatMessage">
+                            Enviar
+                        </x-filament::button>
+                    </form>
                 </div>
             </div>
         @endif

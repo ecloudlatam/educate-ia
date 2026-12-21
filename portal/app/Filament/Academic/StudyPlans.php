@@ -42,7 +42,7 @@ class StudyPlans extends Page implements HasTable
 
     public string $chatInput = '';
 
-    public bool $showJsonTab = false;
+    public string $sidebarTab = 'index';
 
     public static function getRoutePath(): string
     {
@@ -258,7 +258,7 @@ class StudyPlans extends Page implements HasTable
         }
         $this->activePlanId = $plan->id;
         $this->chatInput = '';
-        $this->showJsonTab = false;
+        $this->sidebarTab = 'index';
         $this->dispatch('open-modal', id: 'study-plan-chat-modal');
     }
 
