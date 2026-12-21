@@ -81,28 +81,36 @@ class ScopeSummaryOutput(BaseModel):
 
 class ErcaPhase(BaseModel):
     phase: Literal["Experiencia", "Reflexión", "Conceptualización", "Aplicación"]
-    objective: str = Field(description="Objetivo concreto de esta fase.")
+    objective: str = Field(description="Objetivo concreto de esta fase en una oración clara, sin viñetas ni íconos.")
     duration_minutes: int = Field(default=15, ge=5, le=180)
-    activities: list[str] = Field(default_factory=list, description="Actividades concretas paso a paso.")
-    resources: list[str] = Field(default_factory=list, description="Recursos y páginas del libro a usar.")
-    evidence: str = Field(description="Evidencia o producto observable del estudiante.")
+    development: str = Field(
+        default="",
+        description=(
+            "Desarrollo metodológico de la fase redactado como un párrafo escrito formal y fluido, "
+            "sin viñetas, sin guiones, sin íconos y sin mencionar números de página ni origen del texto."
+        ),
+    )
+    activities: list[str] = Field(default_factory=list, description="Opcional; dejar vacío cuando se redacta en prosa.")
 
 
 class ErcaStudyPlanOutput(BaseModel):
-    title: str = Field(description="Título claro del plan de estudio.")
+    title: str = Field(description="Título claro y formal del plan de estudio, sin íconos ni números de página.")
     methodology: str = Field(default="ERCA", description="Metodología aplicada (ERCA).")
     subject_area: str = Field(description="Asignatura y núcleo temático.")
-    scope_label: str = Field(description="Unidad o rango de páginas cubierto.")
-    estimated_duration: str = Field(description="Duración total estimada (ej. '2 horas pedagógicas / 90 minutos').")
-    learning_objectives: list[str] = Field(default_factory=list, description="Objetivos de aprendizaje medibles.")
+    estimated_duration: str = Field(description="Duración total estimada (ej. '90 minutos').")
+    learning_objectives: str = Field(
+        description="Objetivos de aprendizaje redactados en un párrafo claro, sin viñetas ni íconos."
+    )
     phases: list[ErcaPhase] = Field(
         description="Exactamente las 4 fases ERCA en orden: Experiencia, Reflexión, Conceptualización y Aplicación."
     )
-    assessment_strategy: str = Field(description="Cómo se evaluará el logro de los objetivos.")
+    assessment_strategy: str = Field(
+        description="Evaluación del aprendizaje redactada en un párrafo claro, sin viñetas, sin íconos ni referencias a páginas."
+    )
     assistant_message: str = Field(
         description=(
-            "Resumen legible del plan ERCA generado, invitando al docente a revisarlo y "
-            "refutar o pedir cualquier ajuste sobre alguna fase."
+            "Nota breve de cierre (1 oración) invitando al docente a revisar la planificación y "
+            "pedir ajustes si lo desea, sin íconos ni viñetas."
         )
     )
 

@@ -306,12 +306,9 @@ async def summarize_slice(state: StudyPlanGraphState) -> dict[str, Any]:
     parsed: ScopeSummaryOutput = result["parsed"]
     prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(result.get("raw"))
 
-    summary_block = f"{parsed.scope_label}\n{parsed.summary_text}"
-    if parsed.key_topics:
-        summary_block += "\nTemas clave: " + ", ".join(parsed.key_topics)
-
+    summary_block = parsed.summary_text.strip()
     assistant_msg = (parsed.assistant_message or "").strip()
-    if parsed.summary_text.strip() and parsed.summary_text.strip()[:40].lower() not in assistant_msg.lower():
+    if summary_block and summary_block[:40].lower() not in assistant_msg.lower():
         assistant_msg = f"{summary_block}\n\n{assistant_msg}".strip()
 
     return {
@@ -348,65 +345,62 @@ async def summarize_slice(state: StudyPlanGraphState) -> dict[str, Any]:
 
 
 def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = "") -> str:
-    lines: list[str] = []
-    title = str(plan_dict.get("title") or "Plan de estudio ERCA").strip()
-    scope = str(plan_dict.get("scope_label") or "").strip()
+    sections: list[str] = []
+    title = str(plan_dict.get("title") or "Plan de estudio").strip()
+    subject = str(plan_dict.get("subject_area") or "").strip()
     duration = str(plan_dict.get("estimated_duration") or "").strip()
-    header_meta = " · ".join(part for part in [scope, duration] if part)
 
-    lines.append(f"PLANIFICACIÓN ERCA: {title}")
-    if header_meta:
-        lines.append(header_meta)
+    header_lines = [f"PLAN DE ESTUDIO: {title}"]
+    meta_parts = [p for p in [subject, "Metodología ERCA", duration] if p]
+    if meta_parts:
+        header_lines.append(" | ".join(meta_parts))
+    sections.append("\n".join(header_lines))
 
-    objectives = [str(o).strip() for o in (plan_dict.get("learning_objectives") or []) if str(o).strip()]
-    if objectives:
-        lines.append("\nObjetivos de aprendizaje:")
-        for obj in objectives:
-            lines.append(f"• {obj}")
+    raw_objectives = plan_dict.get("learning_objectives")
+    if isinstance(raw_objectives, list):
+        objectives_text = " ".join(str(o).strip() for o in raw_objectives if str(o).strip())
+    else:
+        objectives_text = str(raw_objectives or "").strip()
+    if objectives_text:
+        sections.append(f"Objetivo de aprendizaje\n{objectives_text}")
 
-    for idx, phase in enumerate(plan_dict.get("phases") or [], start=1):
-        name = str(phase.get("phase") or f"Fase {idx}").strip()
+    for phase in plan_dict.get("phases") or []:
+        name = str(phase.get("phase") or "").strip()
         mins = phase.get("duration_minutes") or 15
-        lines.append(f"\n{idx}. {name.upper()} ({mins} min)")
         objective = str(phase.get("objective") or "").strip()
-        if objective:
-            lines.append(f"Objetivo: {objective}")
-        activities = [str(a).strip() for a in (phase.get("activities") or []) if str(a).strip()]
-        if activities:
-            lines.append("Actividades:")
-            for act in activities:
-                lines.append(f"  - {act}")
-        resources = [str(r).strip() for r in (phase.get("resources") or []) if str(r).strip()]
-        if resources:
-            lines.append("Recursos: " + ", ".join(resources))
-        evidence = str(phase.get("evidence") or "").strip()
-        if evidence:
-            lines.append(f"Evidencia: {evidence}")
+        development = str(phase.get("development") or "").strip()
+        if not development:
+            acts = [str(a).strip() for a in (phase.get("activities") or []) if str(a).strip()]
+            development = " ".join(acts)
+
+        body_parts = [p for p in [objective, development] if p]
+        sections.append(f"{name} ({mins} minutos)\n" + "\n".join(body_parts))
 
     assessment = str(plan_dict.get("assessment_strategy") or "").strip()
     if assessment:
-        lines.append(f"\nEvaluación:\n{assessment}")
+        sections.append(f"Evaluación\n{assessment}")
 
     if closing_note.strip():
-        lines.append(f"\n{closing_note.strip()}")
+        sections.append(closing_note.strip())
 
-    return "\n".join(lines)
+    return "\n\n".join(sections)
 
 
 async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
-    """Subagente Planificador ERCA: genera el plan de estudio estructurado en JSON."""
+    """Subagente Planificador ERCA: genera el plan de estudio escrito en prosa estructurada."""
     model_name = state.get("model_name") or get_default_gemini_model()
     excerpt, _ = clean_and_sample_excerpt(state.get("slice_excerpt") or "", 32000)
     run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
 
     user_prompt = (
-        f'Libro: "{state.get("book_title")}" (págs. {state.get("page_start") or "?"}–{state.get("page_end") or "?"}).\n'
+        f'Asignatura / libro de referencia: "{state.get("book_title")}".\n'
         "Metodología: ERCA (Experiencia, Reflexión, Conceptualización, Aplicación).\n\n"
         f"RESUMEN VALIDADO POR EL DOCENTE:\n{state.get('scope_summary')}\n\n"
-        f"CONTENIDO REAL DEL LIBRO:\n{excerpt}\n\n"
-        "Genera la planificación completa con las 4 fases ERCA en orden exacto "
-        "(Experiencia, Reflexión, Conceptualización, Aplicación), actividades concretas, "
-        "tiempos en minutos, recursos con referencia a páginas, evidencias y estrategia de evaluación."
+        f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
+        "Redacta el plan de estudio como un documento escrito limpio en párrafos fluidos, "
+        "con las 4 fases ERCA en orden exacto (Experiencia, Reflexión, Conceptualización, Aplicación). "
+        "No uses viñetas, guiones, íconos ni emojis. No menciones números de página, capítulos ni de dónde se extrae la información, "
+        "y no incluyas sección de evidencia."
     )
 
     started = time.perf_counter()
@@ -464,13 +458,13 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
     run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
 
     user_prompt = (
-        f'Libro: "{state.get("book_title")}" (págs. {state.get("page_start") or "?"}–{state.get("page_end") or "?"}).\n'
+        f'Asignatura / libro de referencia: "{state.get("book_title")}".\n'
         "Metodología: ERCA.\n\n"
         f"PLAN ERCA ACTUAL (JSON):\n{json.dumps(state.get('current_plan') or {}, ensure_ascii=False)}\n\n"
         f"REFUTACIÓN / AJUSTE PEDIDO POR EL DOCENTE:\n{state.get('feedback') or state.get('user_message')}\n\n"
-        f"TEXTO DE REFERENCIA DEL LIBRO:\n{excerpt}\n\n"
-        "Aplica fielmente los cambios solicitados por el docente manteniendo las 4 fases ERCA completas y coherentes, "
-        "y en `assistant_message` explica brevemente qué se ajustó preguntando si desea algún cambio adicional."
+        f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
+        "Aplica fielmente los cambios solicitados manteniendo las 4 fases ERCA redactadas en párrafos escritos limpios, "
+        "sin viñetas, sin íconos, sin mencionar números de página y sin apartado de evidencia."
     )
 
     started = time.perf_counter()

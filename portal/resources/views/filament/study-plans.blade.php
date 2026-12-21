@@ -304,35 +304,29 @@
                             <div class="sp-phase-card">
                                 <div style="font-weight:700;font-size:0.85rem;">{{ $planJson['title'] ?? $plan->title }}</div>
                                 <div style="margin-top:0.25rem;opacity:0.8;">
-                                    {{ $planJson['scope_label'] ?? '' }} · {{ $planJson['estimated_duration'] ?? '' }}
+                                    {{ $planJson['subject_area'] ?? '' }} {{ ! empty($planJson['estimated_duration']) ? '· ' . $planJson['estimated_duration'] : '' }}
                                 </div>
                                 @if (! empty($planJson['learning_objectives']))
-                                    <ul style="margin:0.5rem 0 0 1rem;list-style:disc;">
-                                        @foreach ($planJson['learning_objectives'] as $obj)
-                                            <li>{{ $obj }}</li>
-                                        @endforeach
-                                    </ul>
+                                    <p style="margin:0.5rem 0 0 0;line-height:1.5;">
+                                        {{ is_array($planJson['learning_objectives']) ? implode(' ', $planJson['learning_objectives']) : $planJson['learning_objectives'] }}
+                                    </p>
                                 @endif
                             </div>
 
                             @foreach ($planJson['phases'] ?? [] as $phase)
                                 <div class="sp-phase-card">
-                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem;">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem;">
                                         <span style="font-weight:700;color:#0d9488;">{{ $phase['phase'] ?? '' }}</span>
-                                        <span style="font-size:0.72rem;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} min</span>
+                                        <span style="font-size:0.72rem;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} minutos</span>
                                     </div>
-                                    <div style="margin-bottom:0.35rem;">{{ $phase['objective'] ?? '' }}</div>
-                                    @if (! empty($phase['activities']))
-                                        <ul style="margin:0.25rem 0 0 1rem;list-style:disc;opacity:0.9;">
-                                            @foreach ($phase['activities'] as $act)
-                                                <li>{{ $act }}</li>
-                                            @endforeach
-                                        </ul>
+                                    @if (! empty($phase['objective']))
+                                        <p style="margin:0 0 0.4rem 0;font-weight:500;">{{ $phase['objective'] }}</p>
                                     @endif
-                                    @if (! empty($phase['evidence']))
-                                        <div style="margin-top:0.4rem;font-size:0.72rem;opacity:0.8;">
-                                            <strong>Evidencia:</strong> {{ $phase['evidence'] }}
-                                        </div>
+                                    @php
+                                        $devText = $phase['development'] ?? (is_array($phase['activities'] ?? null) ? implode(' ', $phase['activities']) : '');
+                                    @endphp
+                                    @if ($devText !== '')
+                                        <p style="margin:0;line-height:1.5;opacity:0.9;">{{ $devText }}</p>
                                     @endif
                                 </div>
                             @endforeach
@@ -415,7 +409,7 @@
                                     wire:loading.attr="disabled"
                                     class="sp-btn-approve"
                                 >
-                                    ✓ Aprobar resumen y generar plan ERCA
+                                    Aprobar resumen y generar plan ERCA
                                 </button>
                                 <button
                                     type="button"

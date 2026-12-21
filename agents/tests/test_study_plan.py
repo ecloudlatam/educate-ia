@@ -75,52 +75,43 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                 elif schema_cls is ErcaStudyPlanOutput:
                     is_rev = "experimento grupal" in prompt_text
                     parsed = ErcaStudyPlanOutput(
-                        title="Plan ERCA · Ciclo del Agua",
+                        title="El Ciclo del Agua",
                         methodology="ERCA",
                         subject_area="Ciencias Naturales",
-                        scope_label="Págs. 10–20",
                         estimated_duration="90 minutos",
-                        learning_objectives=["Explicar las fases del ciclo del agua."],
+                        learning_objectives="Comprender las fases del ciclo del agua y su influencia en el entorno natural.",
                         phases=[
                             ErcaPhase(
                                 phase="Experiencia",
-                                objective="Activar saberes previos.",
+                                objective="Activar los conocimientos previos del estudiante sobre los estados del agua.",
                                 duration_minutes=20,
-                                activities=[
-                                    "Experimento grupal con vapor y vaso frío."
+                                development=(
+                                    "Los estudiantes realizan un experimento grupal con vapor de agua y un vaso frío para observar la condensación."
                                     if is_rev
-                                    else "Observación guiada de lluvia."
-                                ],
-                                resources=["Pág. 10"],
-                                evidence="Bitácora grupal",
+                                    else "Los estudiantes comparten situaciones cotidianas relacionadas con la lluvia y el rocío."
+                                ),
                             ),
                             ErcaPhase(
                                 phase="Reflexión",
-                                objective="Analizar cambios de estado.",
+                                objective="Analizar las causas de los cambios de estado del agua.",
                                 duration_minutes=15,
-                                activities=["Preguntas guiadas en plenaria."],
-                                resources=["Pág. 12"],
-                                evidence="Mapa de hipótesis",
+                                development="Se guía un diálogo abierto para contrastar las observaciones iniciales y formular hipótesis.",
                             ),
                             ErcaPhase(
                                 phase="Conceptualización",
-                                objective="Formalizar fases.",
+                                objective="Formalizar las etapas del ciclo hidrológico.",
                                 duration_minutes=30,
-                                activities=["Lectura compartida y esquema."],
-                                resources=["Págs. 14–17"],
-                                evidence="Esquema conceptual",
+                                development="El docente explica evaporación, condensación y precipitación integrando los aportes de la clase.",
                             ),
                             ErcaPhase(
                                 phase="Aplicación",
-                                objective="Transferir a un caso real.",
+                                objective="Transferir el conocimiento a un problema ambiental cercano.",
                                 duration_minutes=25,
-                                activities=["Resolver caso de sequía local."],
-                                resources=["Págs. 18–20"],
-                                evidence="Propuesta escrita",
+                                development="Los estudiantes redactan una propuesta breve para explicar cómo afecta la sequía a su comunidad.",
                             ),
                         ],
-                        assessment_strategy="Rúbrica formativa por fase ERCA.",
-                        assistant_message="Plan ERCA actualizado." if is_rev else "Plan ERCA generado.",
+                        assessment_strategy="Se evaluará la participación reflexiva y la coherencia de la explicación escrita final.",
+                        assistant_message="Indícame si deseas ajustar alguna fase de la planificación.",
                     )
                 else:
                     raise AssertionError(f"Schema inesperado: {schema_cls}")
@@ -223,9 +214,12 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t3["stage"], "plan_generated")
         self.assertTrue(t3["plan_updated"])
         self.assertEqual(len(t3["plan_json"]["phases"]), 4)
-        self.assertIn("PLANIFICACIÓN ERCA:", t3["assistant_message"])
-        self.assertIn("EXPERIENCIA", t3["assistant_message"])
-        self.assertIn("APLICACIÓN", t3["assistant_message"])
+        self.assertIn("PLAN DE ESTUDIO:", t3["assistant_message"])
+        self.assertIn("Experiencia (20 minutos)", t3["assistant_message"])
+        self.assertIn("Aplicación (25 minutos)", t3["assistant_message"])
+        self.assertNotIn("•", t3["assistant_message"])
+        self.assertNotIn("Evidencia:", t3["assistant_message"])
+        self.assertNotIn("Pág.", t3["assistant_message"])
 
         # 6. User refutes generated ERCA plan -> refined v2
         t4 = await study_plan_api.run_study_plan_turn(
@@ -245,4 +239,4 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertTrue(t4["plan_updated"])
-        self.assertIn("Experimento grupal", t4["plan_json"]["phases"][0]["activities"][0])
+        self.assertIn("experimento grupal", t4["plan_json"]["phases"][0]["development"])
