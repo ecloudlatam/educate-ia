@@ -1,11 +1,5 @@
 <div style="display:grid;gap:1rem;font-size:.9rem;line-height:1.5">
-    @if($hasReader ?? false)
-        <a href="{{ route('library.reader', $record->id) }}" target="_blank" rel="noopener"
-            style="justify-self:start;padding:.65rem 1rem;border-radius:.6rem;background:#0f766e;color:white;font-weight:600">
-            Explorar y buscar en el documento ↗
-        </a>
-    @endif
-    @if($isDocuments && count($items) > 0)
+    @if(count($items) > 0)
         @if($record->usage_mode === 'physical_exam')
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:.8rem 1rem;border-radius:12px;border:1px solid rgba(20,184,166,.35);background:rgba(20,184,166,.08)">
             <div>
@@ -103,31 +97,6 @@
             @endforeach
         </div>
     @else
-        <div style="white-space:pre-wrap">{{ $record->body ?: 'Documento indexado sin preguntas directas. Usa «Generar preguntas con grafo IA» arriba para crear cuestionarios por capítulo.' }}</div>
-    @endif
-
-    @if($isDocuments && $sections->isNotEmpty())
-        <div style="padding-top:.75rem;border-top:1px solid rgba(148,163,184,.3)">
-            <strong>Índice del documento · vista previa</strong>
-            <ul style="margin:.4rem 0 0;padding-left:1rem;display:grid;gap:.2rem;font-size:.8rem;opacity:.85">
-                @foreach($sections as $sec)
-                    <li style="{{ $sec->level > 1 ? 'margin-left:1rem' : 'font-weight:600' }}">{{ $sec->title }} (págs. {{ (int) $sec->page_start }}–{{ (int) $sec->page_end }} · ~{{ (int) $sec->token_estimate }} tokens)</li>
-                @endforeach
-            </ul>
-        </div>
-    @endif
-
-    @if($isDocuments && $images->isNotEmpty())
-        <div style="padding-top:.75rem;border-top:1px solid rgba(148,163,184,.3)">
-            <strong>Figuras extraídas del documento por LlamaParse ({{ (int) $record->images_count }})</strong>
-            <div style="margin-top:.5rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.6rem">
-                @foreach($images as $img)
-                    <div style="border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:.45rem;font-size:.75rem">
-                        <img src="{{ route('library.image', ['image' => $img->id]) }}" alt="{{ $img->filename }}" style="height:88px;width:100%;object-fit:contain;border-radius:6px;margin-bottom:.3rem;background:rgba(148,163,184,.08)" />
-                        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600">Pág. {{ (int) $img->page_number }} · {{ $img->filename }}</div>
-                    </div>
-                @endforeach
-            </div>
-        </div>
+        <div style="white-space:pre-wrap">{{ $record->body }}</div>
     @endif
 </div>

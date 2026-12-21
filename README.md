@@ -4,13 +4,13 @@ El representante gestiona las evaluaciones del instituto y puede invitar y agrup
 
 ## Práctica oral
 
-1. Sube un cuestionario en **Documentos y preguntas**. El [servicio de ingesta](ingestion/README.md) extrae preguntas numeradas, preguntas con signos de interrogación y tablas de preguntas y respuestas. TXT funciona localmente. PDF y DOCX se envían a [LlamaCloud](https://developers.llamaindex.ai/llamaparse/parse/getting_started/) con `LLAMA_CLOUD_API_KEY`. Revisa las preguntas extraídas antes de usarlas.
+1. En **Documentos**, usa **Subir documento** para cargar un PDF, DOCX o TXT. El [servicio de ingesta](ingestion/README.md) conserva el texto y construye el índice. PDF y DOCX pasan por LlamaCloud. Gemini interpreta las páginas. **Ver índice** permite explorar capítulos y subtemas. Los cuestionarios se crean por separado en **Generador de preguntas**.
 2. Crea escenarios y rúbricas. En **Evaluaciones**, crea una evaluación y elige las plantillas o escribe el contenido. Se guarda una copia para que los cambios posteriores de la biblioteca no alteren una prueba publicada.
 3. Pulsa **Generar enlace público**, elige las horas de acceso y copia la URL desde **Historial de enlaces**. La vigencia por defecto es de 24 horas. La revocación bloquea también las siguientes solicitudes de intentos activos.
 4. Cada participante introduce su cédula y autoriza consultar su nombre mediante [EcuadorAPI](https://www.ecuadorapi.com/guias/api-cedula-ecuador). El portal requiere `ECUADORAPI_KEY` y guarda en el intento el nombre recibido. Sin clave o coincidencia se bloquea la entrada. Una vez admitido, cada intento queda ligado a la sesión del navegador durante un máximo de dos horas.
 5. ElevenLabs mantiene una conversación por evaluación. Laravel concede 60 segundos después de leer cada pregunta. La confirmación de la respuesta o el fin del plazo da paso a la siguiente. YOLO analiza muestras de la cámara y avisa de cambios de posición, ausencias o personas adicionales. El navegador informa si se corta la cámara. Estos avisos son orientativos y no alteran la nota.
 
-6. Para importar respuestas esperadas usa pares de líneas con «Pregunta» y «Respuesta» o una tabla de dos columnas. Revisa el texto de referencia y las soluciones antes de guardar. Las evaluaciones anteriores conservan el temario, pero para recuperar las soluciones descartadas por las versiones anteriores hace falta volver a importar el documento y crear una nueva evaluación.
+6. Revisa las preguntas y respuestas del cuestionario antes de usarlas. Cada evaluación conserva una copia del contenido seleccionado.
 7. El contenedor del portal ejecuta el programador de Laravel. Cada minuto recoge transcripciones y sugerencias de los intentos terminados en las últimas 24 horas. En desarrollo usa `php artisan schedule:work` o `php artisan educa:results`. En caso de reconexión con varias conversaciones, se importan las respuestas y la nota queda a cargo del docente. La nota publicada siempre requiere revisión humana.
 
 | Componente | Tecnología | Dockerfile | Compose | Raíz en Railway |

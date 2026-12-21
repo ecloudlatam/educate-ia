@@ -45,10 +45,10 @@ class Documents
 
         if ($file->getMimeType() === 'text/plain') {
             $rawText = (string) $file->getContent();
-            $parsed = $this->parse($rawText);
 
             return [
-                ...$parsed,
+                'body' => '',
+                'document' => $rawText,
                 'parse_job' => null,
                 'parse_options' => json_encode([
                     'tier' => 'local_txt',
@@ -166,10 +166,9 @@ class Documents
         $totalPages = $rawPages->count();
         $failedPages = $totalPages - $validPages->count();
         $combinedMarkdown = $validPages->pluck('markdown')->implode("\n");
-        $parsed = $this->parse($combinedMarkdown, $validPages->count() > 15);
 
         if ($material === null) {
-            return $parsed;
+            return ['document' => $combinedMarkdown];
         }
 
         $materialId = (int) $material->id;
@@ -226,14 +225,8 @@ class Documents
             'images_count' => $savedImagesCount,
         ];
 
-        $storedDocument = mb_strlen($parsed['document']) > 64000
-            ? mb_substr($parsed['document'], 0, 64000)
-            : $parsed['document'];
-
         return [
-            'body' => $parsed['body'],
-            'expected' => $parsed['expected'],
-            'document' => $storedDocument,
+            'document' => mb_substr($combinedMarkdown, 0, 64000),
             'page_count' => $indexStats['page_count'],
             'images_count' => $savedImagesCount,
             'parse_options' => json_encode($mergedOptions, JSON_THROW_ON_ERROR),
@@ -331,77 +324,4 @@ class Documents
 
         return 1;
     }
-
-    /**
-     * @return array{body: string, expected: string, document: string}
-     */
-    public function parse(string $text, bool $isLargeBook = false): array
-    {
-        $questions = [];
-        $answers = [];
-        $knowledge = [];
-        $lines = preg_split('/\R/u', $text);
-        if ($lines === false) {
-            throw new \RuntimeException('Documento inválido');
-        }
-        foreach ($lines as $line) {
-            $line = trim($line, " *#\t");
-            if ($line === '') {
-                continue;
-            }
-            $answer = '';
-            if (str_starts_with($line, '|')) {
-                $cells = array_map('trim', explode('|', trim($line, '|')));
-                $index = is_numeric(rtrim($cells[0], '.')) ? 1 : 0;
-                $line = trim($cells[$index] ?? '', '* ');
-                if (preg_match('/^(?:preguntas?|question|nro|n[º°]|#|[-: ]+)$/iu', $line)) {
-                    continue;
-                }
-                $answer = $cells[$index + 1] ?? '';
-            } elseif (preg_match('/^(?:respuesta(?: esperada| oficial)?|solución|answer|r)\s*\d*\**\s*[:.\-]\s*\**\s*(.*)$/iu', $line, $m)) {
-                if ($answers) {
-                    $answers[count($answers) - 1] = trim($m[1]);
-                }
-
-                continue;
-            } else {
-                $numbered = preg_match('/^(?:\d+[.)]\s*|(?:pregunta|question|p)\s*\d*\**\s*[:.\-]\s*|[-*]\s+)(.+)$/iu', $line, $m);
-                if ($numbered) {
-                    $line = $m[1];
-                }
-                $pair = preg_split('/\s+(?:respuesta(?: esperada)?|answer|solución)\s*:\s*/iu', $line, 2);
-                $line = $pair[0];
-                $answer = $pair[1] ?? '';
-                if (! $numbered && ! str_ends_with($line, '?')) {
-                    $knowledge[] = $line;
-
-                    continue;
-                }
-                if ($isLargeBook && ! str_ends_with($line, '?')) {
-                    $knowledge[] = $line;
-
-                    continue;
-                }
-            }
-            $line = trim($line, " *\t");
-            if ($line === '' || ($isLargeBook && mb_strlen($line) > 480)) {
-                continue;
-            }
-            $questions[] = $line;
-            $knowledge[] = $line;
-            $answers[] = $answer !== '' ? $answer : '-';
-        }
-
-        if ($isLargeBook && count($questions) > 30) {
-            $questions = array_slice($questions, 0, 30);
-            $answers = array_slice($answers, 0, 30);
-        }
-
-        return [
-            'body' => implode("\n", $questions),
-            'expected' => implode("\n", $answers),
-            'document' => implode("\n", $knowledge),
-        ];
-    }
-
 }

@@ -77,4 +77,13 @@ try {
         throw $e;
     }
 }
+$txt = tmpfile();
+$original = "1. ¿Qué es una ecuación?\nRespuesta: una igualdad.";
+fwrite($txt, $original);
+$plain = new UploadedFile(stream_get_meta_data($txt)['uri'], 'ejemplo.txt', null, null, true);
+$source = $api->handle('upload', [], $plain)['result'];
+if ($source['document'] !== $original || $source['body'] !== '' || isset($source['expected'])
+    || isset($done['result']['expected']) || isset($done['result']['body'])) {
+    throw new RuntimeException('Se convirtió un documento en cuestionario');
+}
 echo "OK\n";

@@ -437,6 +437,34 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->assertSee('educa_question_graph');
     }
 
+    public function test_document_index_shows_all_subtopics_without_converting_source_text_to_questions(): void
+    {
+        $teacher = $this->member($this->institution(), 'teacher');
+        $id = DB::table('materials')->insertGetId([
+            'institution_id' => $teacher->institution_id, 'user_id' => $teacher->id, 'kind' => 'questions',
+            'usage_mode' => 'source_document', 'title' => 'Libro de lengua', 'body' => '¿Cómo llegó el español a América?',
+            'page_count' => 42, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $parent = null;
+        foreach (range(1, 42) as $page) {
+            $section = DB::table('book_sections')->insertGetId([
+                'material_id' => $id, 'parent_id' => $parent, 'position' => $page, 'level' => $parent ? 2 : 1,
+                'title' => $parent ? "Subtema $page" : 'Lengua y Cultura',
+                'page_start' => $page, 'page_end' => $parent ? $page : 42,
+            ]);
+            $parent ??= $section;
+        }
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::actingAs($teacher)->test(Documents::class)
+            ->assertSee('Subir documento')->assertSee('Ver índice')
+            ->assertDontSee('Listo para Generador')
+            ->mountTableAction('view', $id)
+            ->assertSee('Índice del documento')->assertSee('Lengua y Cultura')
+            ->assertSee('Subtema 42')->assertSee('Pág. 42')->assertSee('41 subtemas')
+            ->assertDontSee('Pregunta abierta')->assertDontSee('¿Cómo llegó el español a América?')
+            ->assertDontSee('tokens');
+    }
+
     public function test_reader_searches_semantic_pages_and_respects_scope(): void
     {
         $tenant = $this->institution();
