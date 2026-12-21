@@ -24,10 +24,10 @@ trait WithIngestion
                 $api = new Api(
                     DB::connection(),
                     Http::getFacadeRoot(),
-                    'test',
+                    'http://mineru.local:8000',
+                    'test-token',
                     Storage::disk('local')->path(''),
                     app(\Ingestion\PageInterpreter::class),
-                    (string) config('exam.mineru_key', ''),
                 );
 
                 return $api->handle($operation, $data, $file);

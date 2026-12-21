@@ -11,13 +11,10 @@ final class Api
     public function __construct(
         private ConnectionInterface $db,
         private Factory $http,
-        private string $key,
+        private string $mineruServiceUrl,
+        private string $mineruServiceToken,
         private string $storage,
         private ?PageInterpreter $interpreter = null,
-        private string $mineruKey = '',
-        private string $mineruBaseUrl = 'https://mineru.net/api/v4',
-        private string $mineruServiceUrl = '',
-        private string $mineruServiceToken = '',
     ) {}
 
     public function handle(string $operation, array $data, ?UploadedFile $file = null): array
@@ -28,13 +25,10 @@ final class Api
         $documents = new Documents(
             $this->db,
             $this->http,
-            $this->key,
-            $this->storage,
-            $indexer,
-            $this->mineruKey,
-            $this->mineruBaseUrl,
             $this->mineruServiceUrl,
             $this->mineruServiceToken,
+            $this->storage,
+            $indexer,
         );
         $id = (int) ($data['materialId'] ?? 0);
         $material = null;

@@ -66,7 +66,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'title' => 'Libro Biología Celular (300 págs)',
             'body' => '',
             'parse_job' => 'job-book-300',
-            'parse_options' => json_encode(['tier' => 'cost_effective', 'extract_images' => true]),
+            'parse_options' => json_encode(['provider' => 'mineru', 'tier' => 'standard', 'extract_images' => true]),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
@@ -75,32 +75,33 @@ class BookGraphAndApiConsumptionTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake([
-            'api.cloud.llamaindex.ai/api/v2/parse/job-book-300*' => Http::response([
-                'job' => ['status' => 'COMPLETED'],
-                'markdown' => [
-                    'pages' => [
-                        ['page' => 1, 'success' => true, 'markdown' => "# Capítulo 1: La Célula\nLa célula es la unidad estructural de los seres vivos. La mitocondria produce ATP."],
-                        ['page' => 2, 'success' => true, 'markdown' => "## 1.1 Membrana Plasmática\n| Componente | Función |\n|---|---|\n| Fosfolípidos | Bicapa selectiva |"],
-                        ['page' => 3, 'success' => false, 'markdown' => ''],
-                        ['page' => 4, 'success' => true, 'markdown' => "# Capítulo 2: Genética Molecular\nEl ADN almacena información hereditaria mediante nucleótidos exclusivos del capítulo dos."],
-                    ],
+            'mineru.local:8000/parse/job-book-300' => Http::response([
+                'job_id' => 'job-book-300',
+                'status' => 'done',
+                'page_count' => 3,
+                'pages' => [
+                    ['page' => 1, 'markdown' => "# Capítulo 1: La Célula\nLa célula es la unidad estructural de los seres vivos. La mitocondria produce ATP."],
+                    ['page' => 2, 'markdown' => "## 1.1 Membrana Plasmática\n| Componente | Función |\n|---|---|\n| Fosfolípidos | Bicapa selectiva |"],
+                    ['page' => 4, 'markdown' => "# Capítulo 2: Genética Molecular\nEl ADN almacena información hereditaria mediante nucleótidos exclusivos del capítulo dos."],
                 ],
-                'images_content_metadata' => [
-                    'images' => [
-                        [
-                            'filename' => 'page_1_mitocondria.png',
-                            'page_number' => 1,
-                            'presigned_url' => 'https://storage.llamacloud.test/img1.png',
-                        ],
-                        [
-                            'filename' => 'page_4_adn.png',
-                            'page_number' => 4,
-                            'presigned_url' => 'https://storage.llamacloud.test/img2.png',
-                        ],
+                'images' => [
+                    [
+                        'filename' => 'page_1_mitocondria.png',
+                        'page_number' => 1,
+                        'caption' => 'Mitocondria',
+                        'mime_type' => 'image/png',
+                        'asset_path' => '/assets/job-book-300/page_1_mitocondria.png',
+                    ],
+                    [
+                        'filename' => 'page_4_adn.png',
+                        'page_number' => 4,
+                        'caption' => 'ADN',
+                        'mime_type' => 'image/png',
+                        'asset_path' => '/assets/job-book-300/page_4_adn.png',
                     ],
                 ],
             ]),
-            'storage.llamacloud.test/*' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
+            'mineru.local:8000/assets/job-book-300/*' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
             'generativelanguage.googleapis.com/*' => Http::sequence()
                 ->push([
                     'candidates' => [[
@@ -273,12 +274,11 @@ class BookGraphAndApiConsumptionTest extends TestCase
         ])->assertNotFound();
         $this->assertDatabaseCount('exams', 0);
 
-        // 4. Verify API Consumption logs & new Filament section (1 LlamaParse + 1 Exam Planner + 2 Gemini nodes = 4 logs)
+        // 4. Verify API Consumption logs & new Filament section (1 MinerU + 1 Exam Planner + 2 Gemini nodes = 4 logs)
         $this->assertDatabaseCount('api_consumptions', 4);
         $this->assertDatabaseHas('api_consumptions', [
-            'provider' => 'llamaparse',
+            'provider' => 'mineru',
             'group_id' => $groupId,
-            'credits_used' => 9, // 3 valid pages * 3 credits (cost_effective)
         ]);
         $this->assertDatabaseHas('api_consumptions', [
             'provider' => 'gemini',
@@ -511,27 +511,11 @@ class BookGraphAndApiConsumptionTest extends TestCase
     public function test_mineru_extracts_pages_tables_and_renders_real_images_in_reader(): void
     {
         Storage::fake('local');
-        config(['exam.mineru_key' => 'mineru-test-key']);
         $this->fakePageDecisions([['chapter', 'Escritura creativa']]);
 
         $tenant = $this->institution();
         $teacher = $this->member($tenant, 'teacher');
         $fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
-
-        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_portal_');
-        $zip = new \ZipArchive();
-        $zip->open($tmpZip, \ZipArchive::OVERWRITE);
-        $zip->addFromString('book_content_list.json', json_encode([
-            ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
-            ['type' => 'image', 'img_path' => 'images/diagrama_leyenda.png', 'image_caption' => ['Esquema de la leyenda'], 'page_idx' => 0],
-            ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>', 'page_idx' => 0],
-            ['type' => 'text', 'text' => '![Externo](https://evil.example.com/pixel.png) <img src="https://evil.example.com/x.png" onerror="alert(1)">', 'page_idx' => 0],
-            ['type' => 'discarded', 'text' => '107', 'page_idx' => 0],
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
-        $zip->addFromString('images/diagrama_leyenda.png', $fakePng);
-        $zip->close();
-        $zipBytes = (string) file_get_contents($tmpZip);
-        @unlink($tmpZip);
 
         $materialId = (int) DB::table('materials')->insertGetId([
             'institution_id' => $tenant,
@@ -540,28 +524,36 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'usage_mode' => 'source_document',
             'title' => 'Libro Lengua MinerU',
             'body' => '',
-            'parse_job' => 'mineru:batch-109',
-            'parse_options' => json_encode(['provider' => 'mineru', 'model_version' => 'vlm', 'extract_images' => true]),
+            'parse_job' => 'batch-109',
+            'parse_options' => json_encode(['provider' => 'mineru', 'tier' => 'standard', 'extract_images' => true]),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
         Http::preventStrayRequests();
         Http::fake([
-            'mineru.net/api/v4/extract-results/batch/batch-109' => Http::response([
-                'code' => 0,
-                'data' => [
-                    'extract_result' => [[
-                        'state' => 'done',
-                        'full_zip_url' => 'https://cdn.mineru.test/book-109.zip',
-                    ]],
-                ],
+            'mineru.local:8000/parse/batch-109' => Http::response([
+                'job_id' => 'batch-109',
+                'status' => 'done',
+                'page_count' => 1,
+                'pages' => [[
+                    'page' => 1,
+                    'footer' => '107',
+                    'markdown' => "## Escritura creativa\n\n![Esquema de la leyenda](images/diagrama_leyenda.png)\n\n<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>\n\n![Externo](https://evil.example.com/pixel.png) <img src=\"https://evil.example.com/x.png\" onerror=\"alert(1)\">",
+                ]],
+                'images' => [[
+                    'filename' => 'diagrama_leyenda.png',
+                    'page_number' => 1,
+                    'caption' => 'Esquema de la leyenda',
+                    'mime_type' => 'image/png',
+                    'asset_path' => '/assets/batch-109/diagrama_leyenda.png',
+                ]],
             ]),
-            'cdn.mineru.test/book-109.zip' => Http::response($zipBytes, 200, ['Content-Type' => 'application/zip']),
+            'mineru.local:8000/assets/batch-109/diagrama_leyenda.png' => Http::response($fakePng, 200, ['Content-Type' => 'image/png']),
         ]);
 
         $material = DB::table('materials')->find($materialId);
-        $result = app(\App\Services\Questionnaire::class)->result('mineru:batch-109', $material);
+        $result = app(\App\Services\Questionnaire::class)->result('batch-109', $material);
         $this->assertNotNull($result);
         $this->assertSame(1, $result['page_count']);
         $this->assertSame(1, $result['images_count']);
@@ -569,10 +561,6 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $image = DB::table('book_images')->where('material_id', $materialId)->first();
         $this->assertNotNull($image);
         $this->assertSame('diagrama_leyenda.png', $image->filename);
-
-        $usage = DB::table('api_consumptions')->where('material_id', $materialId)->where('provider', 'mineru')->first();
-        $this->assertNotNull($usage);
-        $this->assertSame(0, (int) $usage->credits_used);
 
         $expectedImgUrl = route('library.image', ['image' => $image->id], false);
         $this->actingAs($teacher)->get(route('library.reader', $materialId))->assertOk()

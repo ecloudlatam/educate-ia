@@ -324,7 +324,7 @@ class PublicPracticeTest extends TestCase
 
     public function test_document_processing(): void
     {
-        Http::fake(['*/v2/parse/*' => Http::response(['job' => ['status' => 'COMPLETED'], 'markdown' => ['pages' => [['markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]]])]);
+        Http::fake(['mineru.local:8000/parse/*' => Http::response(['status' => 'done', 'pages' => [['page' => 1, 'markdown' => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"]]])]);
         $parsed = app(Questionnaire::class)->result('job');
         $this->assertSame(["document" => "1. ¿Qué es ADN?\nRespuesta: texto\n| Pregunta | Respuesta |\n|---|---|\n| ¿Qué es ARN? | texto |"], $parsed);
     }

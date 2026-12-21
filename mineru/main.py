@@ -16,120 +16,56 @@ from typing import Any
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".txt"}
-MAX_UPLOAD_BYTES = 150 * 1024 * 1024
-VALID_TIERS = ("flash", "basic", "standard", "advanced")
-BLOCK_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((doc:[^)\s]+/block:(\d+))\)")
-JOB_ID_RE = re.compile(r"^[a-f0-9]{16,64}$")
-ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
+ALLOWED_EXTS = {".pdf", ".docx", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".txt"}
+VALID_TIERS = {"flash", "basic", "standard", "advanced"}
+BLOCK_IMG_RE = re.compile(r"!\[([^\]]*)\]\((doc:[^)\s]+/block:(\d+))\)")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
 
 _client_override: Any = None
 
 
-def _mineru_home() -> Path:
-    base = Path(os.getenv("MINERU_HOME") or "/tmp/educa-mineru")
-    base.mkdir(parents=True, exist_ok=True)
-    return base
-
-
-def _uploads_dir() -> Path:
-    path = _mineru_home() / "service_uploads"
+def _dir(sub: str) -> Path:
+    path = Path(os.getenv("MINERU_HOME") or "/tmp/educa-mineru") / sub
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def _jobs_dir() -> Path:
-    path = _mineru_home() / "service_jobs"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def _remote_default() -> bool:
+    raw = os.getenv("MINERU_REMOTE", "").strip().lower()
+    return raw in {"1", "true", "yes"} if raw else bool(os.getenv("MINERU_API_KEY", "").strip())
 
 
-def _assets_dir(job_id: str) -> Path:
-    path = _mineru_home() / "service_assets" / job_id
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def normalize_tier(raw: str | None) -> str:
-    value = (raw or os.getenv("MINERU_DEFAULT_TIER") or "standard").strip().lower()
-    if value in VALID_TIERS:
-        return value
-    return {
-        "vlm": "standard",
-        "cost_effective": "standard",
-        "pipeline": "basic",
-        "fast": "flash",
-        "agentic": "advanced",
-        "agentic_plus": "advanced",
-    }.get(value, "standard")
-
-
-def _default_remote() -> bool:
-    return _env_bool("MINERU_REMOTE", bool(os.getenv("MINERU_API_KEY", "").strip()))
-
-
-def _find_mineru_bin() -> str:
-    sibling = Path(sys.executable).resolve().parent / "mineru"
-    if sibling.exists():
-        return str(sibling)
-    found = shutil.which("mineru")
-    if found:
-        return found
-    raise RuntimeError("No se encontró el ejecutable `mineru` en el entorno Python.")
-
-
-def _ensure_server_started() -> None:
-    if _client_override is not None:
-        return
-    from mineru import DoclibClient
-    from mineru.doclib.types import ConfigSetRequest
-
-    def _try_status() -> bool:
-        try:
-            client = DoclibClient()
-            try:
-                client.get_server_status()
-                return True
-            finally:
-                client.close()
-        except Exception:
-            return False
-
-    if not _try_status():
-        env = os.environ.copy()
-        env.setdefault("MINERU_HOME", str(_mineru_home()))
-        env.setdefault("MINERU_TELEMETRY_DISABLED", "1")
-        subprocess.run(
-            [_find_mineru_bin(), "server", "start"],
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-
-    api_key = os.getenv("MINERU_API_KEY", "").strip()
-    if api_key:
-        client = DoclibClient()
-        try:
-            client.set_config("parse_server.remote.api_key", ConfigSetRequest(value=api_key))
-        finally:
-            client.close()
-
-
-def get_doclib_client() -> Any:
+def _client() -> Any:
     if _client_override is not None:
         return _client_override
     from mineru import DoclibClient
 
     return DoclibClient()
+
+
+def _ensure_server() -> None:
+    if _client_override is not None:
+        return
+    from mineru.doclib.types import ConfigSetRequest
+
+    try:
+        c = _client()
+        try:
+            c.get_server_status()
+        finally:
+            c.close()
+    except Exception:
+        bin_path = Path(sys.executable).resolve().parent / "mineru"
+        cmd = str(bin_path) if bin_path.exists() else (shutil.which("mineru") or "mineru")
+        env = {**os.environ, "MINERU_HOME": str(_dir("")), "MINERU_TELEMETRY_DISABLED": "1"}
+        subprocess.run([cmd, "server", "start"], env=env, check=True, capture_output=True, text=True, timeout=60)
+
+    if api_key := os.getenv("MINERU_API_KEY", "").strip():
+        c = _client()
+        try:
+            c.set_config("parse_server.remote.api_key", ConfigSetRequest(value=api_key))
+        finally:
+            c.close()
 
 
 def authenticate(authorization: str = Header(default="")) -> None:
@@ -140,11 +76,11 @@ def authenticate(authorization: str = Header(default="")) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    if not _env_bool("MINERU_SKIP_SERVER_AUTOSTART", False):
+    if os.getenv("MINERU_SKIP_SERVER_AUTOSTART", "").lower() not in {"1", "true"}:
         try:
-            _ensure_server_started()
+            _ensure_server()
         except Exception as exc:
-            print(f"Advertencia iniciando `mineru server`: {exc}", flush=True)
+            print(f"Advertencia iniciando mineru server: {exc}", flush=True)
     yield
 
 
@@ -153,242 +89,118 @@ app = FastAPI(docs_url=None, redoc_url=None, lifespan=lifespan)
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    server_ok = False
-    server_error: str | None = None
-    client = None
+    c = _client()
     try:
-        client = get_doclib_client()
-        client.get_server_status()
-        server_ok = True
+        c.get_server_status()
+        return {"status": "ok", "mineru_server": True, "remote_default": _remote_default()}
     except Exception as exc:
-        server_error = str(exc)
+        return {"status": "degraded", "mineru_server": False, "error": str(exc)}
     finally:
-        if client is not None and client is not _client_override and hasattr(client, "close"):
-            client.close()
-
-    return {
-        "status": "ok" if server_ok else "degraded",
-        "mineru_server": server_ok,
-        "remote_default": _default_remote(),
-        "has_api_key": bool(os.getenv("MINERU_API_KEY", "").strip()),
-        **({"error": server_error} if server_error else {}),
-    }
+        if c is not _client_override:
+            c.close()
 
 
 @app.post("/parse", dependencies=[Depends(authenticate)])
 async def submit_parse(
     file: UploadFile = File(...),
-    tier: str = Form(default=""),
+    tier: str = Form(default="standard"),
     extract_images: bool = Form(default=True),
-    remote: bool | None = Form(default=None),
 ) -> dict[str, Any]:
-    original_name = Path(file.filename or "document.pdf").name
-    ext = Path(original_name).suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(422, f"Extensión no soportada: {ext or 'sin extensión'}")
-
-    content = await file.read()
-    if not content:
-        raise HTTPException(422, "El archivo está vacío")
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "El archivo excede el límite de 150 MB")
+    ext = Path(file.filename or "doc.pdf").suffix.lower()
+    if ext not in ALLOWED_EXTS:
+        raise HTTPException(422, f"Extensión no soportada: {ext}")
+    data = await file.read()
+    if not data or len(data) > 150 * 1024 * 1024:
+        raise HTTPException(422 if not data else 413, "Archivo vacío o mayor a 150 MB")
 
     job_id = uuid.uuid4().hex
-    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(original_name).stem).strip("_") or "document"
-    saved_path = _uploads_dir() / f"{job_id}_{safe_stem[:80]}{ext}"
-    saved_path.write_bytes(content)
-
-    resolved_tier = normalize_tier(tier)
-    use_remote = _default_remote() if remote is None else remote
-
-    if _client_override is None:
-        _ensure_server_started()
+    saved = _dir("uploads") / f"{job_id}{ext}"
+    saved.write_bytes(data)
+    chosen_tier = tier.lower() if tier.lower() in VALID_TIERS else "standard"
+    _ensure_server()
 
     from mineru.doclib import ParseRequest
 
-    client = get_doclib_client()
+    c = _client()
     try:
-        submit = client.ensure_parse(
-            ParseRequest(
-                path=str(saved_path),
-                tier=resolved_tier,
-                page_range="all",
-                remote=use_remote,
-            )
-        )
+        sub = c.ensure_parse(ParseRequest(path=str(saved), tier=chosen_tier, page_range="all", remote=_remote_default()))
     except Exception as exc:
-        saved_path.unlink(missing_ok=True)
-        raise HTTPException(502, f"MinerU no pudo encolar el documento: {exc}") from exc
+        saved.unlink(missing_ok=True)
+        raise HTTPException(502, f"MinerU error: {exc}") from exc
     finally:
-        if client is not _client_override and hasattr(client, "close"):
-            client.close()
+        if c is not _client_override:
+            c.close()
 
-    job_meta = {
+    meta = {
         "job_id": job_id,
-        "filename": original_name,
-        "saved_path": str(saved_path),
-        "short_id": submit.short_id,
-        "sha256": submit.sha256,
-        "tier": submit.tier,
-        "remote": use_remote,
-        "extract_images": bool(extract_images),
-        "wait_parse_ids": list(submit.wait_parse_ids or []),
+        "short_id": sub.short_id,
+        "sha256": sub.sha256,
+        "tier": sub.tier,
+        "extract_images": extract_images,
+        "wait_parse_ids": list(sub.wait_parse_ids or []),
     }
-    (_jobs_dir() / f"{job_id}.json").write_text(json.dumps(job_meta, ensure_ascii=False), encoding="utf-8")
-
-    return {
-        "job_id": job_id,
-        "short_id": submit.short_id,
-        "sha256": submit.sha256,
-        "tier": submit.tier,
-        "status": submit.status,
-        "wait_parse_ids": job_meta["wait_parse_ids"],
-    }
-
-
-def _read_page_markdown(client: Any, doc_ref: str, tier: str, page_no: int) -> str:
-    locator = f"doc:{doc_ref}/tier:{tier}/page:{page_no}"
-    chunks: list[str] = []
-    after: str | None = None
-    for _ in range(30):
-        resp = client.read_content(
-            locator,
-            after=after,
-            format="markdown",
-            no_marker=True,
-            limit=200_000,
-        )
-        if resp.content:
-            chunks.append(resp.content)
-        if not getattr(resp, "truncated", False):
-            break
-        next_req = getattr(resp, "next_request", None)
-        next_after = getattr(next_req, "after", None) if next_req is not None else None
-        if not next_after or next_after == after:
-            break
-        after = next_after
-    return "\n".join(chunks).strip()
-
-
-def _materialize_page_images(
-    client: Any,
-    job_id: str,
-    page_no: int,
-    markdown: str,
-    extract_images: bool,
-    collected: list[dict[str, Any]],
-) -> str:
-    if not markdown or "doc:" not in markdown:
-        return markdown
-
-    assets_root = _assets_dir(job_id) if extract_images else None
-
-    def _replace(match: re.Match[str]) -> str:
-        alt = (match.group(1) or "").strip() or f"Figura página {page_no}"
-        locator = match.group(2)
-        block_no = match.group(3)
-        if not extract_images or assets_root is None:
-            return ""
-        try:
-            img_resp = client.read_content(locator, format="image", image_format="png")
-            asset = getattr(img_resp, "asset", None)
-            src_path = Path(asset.path) if asset and getattr(asset, "path", None) else None
-            if src_path is None or not src_path.is_file():
-                return ""
-            ext = src_path.suffix.lower().lstrip(".") or "png"
-            if ext not in {"png", "jpg", "jpeg", "webp", "gif"}:
-                ext = "png"
-            filename = f"p{page_no}-b{block_no}.{ext}"
-            dest = assets_root / filename
-            dest.write_bytes(src_path.read_bytes())
-            mime = getattr(asset, "mime_type", None) or ("image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}")
-            collected.append(
-                {
-                    "filename": filename,
-                    "page_number": page_no,
-                    "caption": alt,
-                    "mime_type": mime,
-                    "asset_path": f"/assets/{job_id}/{filename}",
-                }
-            )
-            return f"![{alt}](images/{filename})"
-        except Exception:
-            return ""
-
-    return BLOCK_IMAGE_RE.sub(_replace, markdown)
+    (_dir("jobs") / f"{job_id}.json").write_text(json.dumps(meta), encoding="utf-8")
+    return {"job_id": job_id, "short_id": sub.short_id, "tier": sub.tier, "status": sub.status}
 
 
 @app.get("/parse/{job_id}", dependencies=[Depends(authenticate)])
 def get_parse_result(job_id: str) -> dict[str, Any]:
-    if not JOB_ID_RE.fullmatch(job_id):
+    if not SAFE_ID_RE.fullmatch(job_id):
         raise HTTPException(422, "job_id inválido")
-
-    meta_path = _jobs_dir() / f"{job_id}.json"
-    if not meta_path.is_file():
+    meta_file = _dir("jobs") / f"{job_id}.json"
+    if not meta_file.is_file():
         raise HTTPException(404, "Tarea no encontrada")
+    cache_file = _dir("jobs") / f"{job_id}.result.json"
+    if cache_file.is_file():
+        return json.loads(cache_file.read_text(encoding="utf-8"))
 
-    cached_result_path = _jobs_dir() / f"{job_id}.result.json"
-    if cached_result_path.is_file():
-        return json.loads(cached_result_path.read_text(encoding="utf-8"))
-
-    job = json.loads(meta_path.read_text(encoding="utf-8"))
-    client = get_doclib_client()
+    job = json.loads(meta_file.read_text(encoding="utf-8"))
+    c = _client()
     try:
-        for parse_id in job.get("wait_parse_ids", []):
-            info = client.get_parse(int(parse_id))
+        for pid in job["wait_parse_ids"]:
+            info = c.get_parse(int(pid))
             if info.status in ("pending", "parsing"):
                 return {"job_id": job_id, "status": "running", "pages": [], "images": []}
             if info.status == "failed":
-                err = f"{info.error_code or ''} {info.error_msg or ''}".strip() or "MinerU falló al procesar el documento"
-                return {"job_id": job_id, "status": "failed", "error": err, "pages": [], "images": []}
+                return {"job_id": job_id, "status": "failed", "error": info.error_msg or info.error_code or "failed"}
 
-        doc_ref = job.get("short_id") or job.get("sha256")
-        tier = job["tier"]
-        extract_images = bool(job.get("extract_images", True))
-        doc = client.get_doc(doc_ref)
-        page_count = int(doc.page_count or 0)
+        doc_ref, tier = job["short_id"] or job["sha256"], job["tier"]
+        page_count = int(c.get_doc(doc_ref).page_count or 1)
+        pages, images = [], []
+        assets_root = _dir(f"assets/{job_id}")
 
-        pages: list[dict[str, Any]] = []
-        images: list[dict[str, Any]] = []
+        for page_no in range(1, page_count + 1):
+            md = (c.read_content(f"doc:{doc_ref}/tier:{tier}/page:{page_no}", format="markdown", no_marker=True, limit=200_000).content or "").strip()
 
-        if page_count > 0:
-            for page_no in range(1, page_count + 1):
-                md = _read_page_markdown(client, doc_ref, tier, page_no)
-                md = _materialize_page_images(client, job_id, page_no, md, extract_images, images)
-                pages.append({"page": page_no, "markdown": md, "header": "", "footer": ""})
-        else:
-            full = client.get_doc_content(doc_ref, tier=tier, format="markdown", no_marker=True, limit=200_000)
-            md = _materialize_page_images(client, job_id, 1, (full.content or "").strip(), extract_images, images)
-            if md:
-                pages.append({"page": 1, "markdown": md, "header": "", "footer": ""})
+            def _crop(m: re.Match[str]) -> str:
+                alt = (m.group(1) or "").strip() or f"Figura página {page_no}"
+                if not job["extract_images"]:
+                    return ""
+                try:
+                    asset = c.read_content(m.group(2), format="image", image_format="png").asset
+                    src = Path(asset.path)
+                    fname = f"p{page_no}-b{m.group(3)}{src.suffix.lower() or '.png'}"
+                    (assets_root / fname).write_bytes(src.read_bytes())
+                    images.append({"filename": fname, "page_number": page_no, "caption": alt, "mime_type": asset.mime_type or "image/png", "asset_path": f"/assets/{job_id}/{fname}"})
+                    return f"![{alt}](images/{fname})"
+                except Exception:
+                    return ""
 
-        result = {
-            "job_id": job_id,
-            "status": "done",
-            "short_id": doc.short_id,
-            "tier": tier,
-            "page_count": len(pages),
-            "pages": pages,
-            "images": images,
-        }
-        cached_result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            pages.append({"page": page_no, "markdown": BLOCK_IMG_RE.sub(_crop, md), "header": "", "footer": ""})
+
+        result = {"job_id": job_id, "status": "done", "page_count": len(pages), "pages": pages, "images": images}
+        cache_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         return result
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"Error leyendo resultado de MinerU: {exc}") from exc
     finally:
-        if client is not _client_override and hasattr(client, "close"):
-            client.close()
+        if c is not _client_override:
+            c.close()
 
 
 @app.get("/assets/{job_id}/{filename}", dependencies=[Depends(authenticate)])
 def get_asset(job_id: str, filename: str) -> FileResponse:
-    if not JOB_ID_RE.fullmatch(job_id) or not ASSET_NAME_RE.fullmatch(filename):
+    if not SAFE_ID_RE.fullmatch(job_id) or not SAFE_ID_RE.fullmatch(filename):
         raise HTTPException(422, "Parámetros inválidos")
-
-    target = _assets_dir(job_id) / filename
+    target = _dir(f"assets/{job_id}") / filename
     if not target.is_file():
         raise HTTPException(404, "Imagen no encontrada")
-
     return FileResponse(path=target)
