@@ -4,7 +4,7 @@ El representante gestiona las evaluaciones del instituto y puede invitar y agrup
 
 ## Práctica oral
 
-1. En **Documentos**, usa **Subir documento** para cargar un PDF, DOCX o TXT. El [servicio de ingesta](ingestion/README.md) conserva el texto y construye el índice. PDF y DOCX pasan por LlamaCloud. Gemini interpreta las páginas. **Ver índice** permite explorar capítulos y subtemas. Los cuestionarios se crean por separado en **Generador de preguntas**.
+1. En **Documentos**, usa **Subir documento** para cargar un PDF, DOCX o TXT. El servicio interno de ingesta del portal (`DocumentIngestion` con Saloon + `MineruConnector`) envía PDF y DOCX a MinerU, guarda texto, tablas y figuras reales en `book_images`, y Gemini interpreta cada página para construir el índice. **Ver índice** permite explorar capítulos y subtemas. Los cuestionarios se crean por separado en **Generador de preguntas**.
 2. Crea escenarios y rúbricas. En **Evaluaciones**, crea una evaluación y elige las plantillas o escribe el contenido. Se guarda una copia para que los cambios posteriores de la biblioteca no alteren una prueba publicada.
 3. Pulsa **Generar enlace público**, elige las horas de acceso y copia la URL desde **Historial de enlaces**. La vigencia por defecto es de 24 horas. La revocación bloquea también las siguientes solicitudes de intentos activos.
 4. Cada participante introduce su cédula y autoriza consultar su nombre mediante [EcuadorAPI](https://www.ecuadorapi.com/guias/api-cedula-ecuador). El portal requiere `ECUADORAPI_KEY` y guarda en el intento el nombre recibido. Sin clave o coincidencia se bloquea la entrada. Una vez admitido, cada intento queda ligado a la sesión del navegador durante un máximo de dos horas.
@@ -15,15 +15,14 @@ El representante gestiona las evaluaciones del instituto y puede invitar y agrup
 
 | Componente | Tecnología | Dockerfile | Compose | Raíz en Railway |
 | --- | --- | --- | --- | --- |
-| Portal | Laravel, Filament, Shield, Vite y PostgreSQL | [portal/Dockerfile](portal/Dockerfile) | [portal/compose.yaml](portal/compose.yaml) | `/portal` |
-| Ingesta | PHP independiente y PostgreSQL | [ingestion/Dockerfile](ingestion/Dockerfile) | [compose.yaml](compose.yaml) | `/ingestion` |
+| Portal | Laravel, Filament, Shield, Saloon, Vite y PostgreSQL | [portal/Dockerfile](portal/Dockerfile) | [portal/compose.yaml](portal/compose.yaml) | `/portal` |
 | Agents | Python, FastAPI y ElevenLabs | [agents/Dockerfile](agents/Dockerfile) | [agents/compose.yaml](agents/compose.yaml) | `/agents` |
 | Vision | Python, FastAPI, Rekognition y YOLO | [vision/Dockerfile](vision/Dockerfile) | [vision/compose.yaml](vision/compose.yaml) | `/vision` |
 
 ## Desarrollo con Docker Compose
 
-1. Crea cada `.env` a partir de su plantilla: [portal](portal/.env.example), [agents](agents/.env.example) y [vision](vision/.env.example). Usa el mismo valor aleatorio de `INTERNAL_API_TOKEN` en los tres. Crea también [ingestion/.env](ingestion/.env.example) con la contraseña de la misma base de datos y las claves de LlamaCloud y Gemini. Configura un secreto independiente `INGESTION_TOKEN` idéntico en ingesta y portal. Completa las variables de [ElevenLabs](agents/README.md), Gemini y [AWS](vision/README.md). En el portal configura `APP_KEY` (puedes generarla con `php artisan key:generate --show` desde `portal/`).
-2. Levanta Supabase local y todo el proyecto (`agents`, `vision`, `ingestion` y `portal`) desde la raíz con [compose.yaml](compose.yaml):
+1. Crea cada `.env` a partir de su plantilla: [portal](portal/.env.example), [agents](agents/.env.example) y [vision](vision/.env.example). Usa el mismo valor aleatorio de `INTERNAL_API_TOKEN` en los tres. En `portal/.env` configura `MINERU_API_KEY` y `GEMINI_API_KEY` para la ingesta de libros, además de `APP_KEY` (`php artisan key:generate --show` desde `portal/`). Completa las variables de [ElevenLabs](agents/README.md) y [AWS](vision/README.md).
+2. Levanta Supabase local y todo el proyecto (`agents`, `vision` y `portal`) desde la raíz con [compose.yaml](compose.yaml):
 
    ```sh
    supabase start
@@ -31,7 +30,7 @@ El representante gestiona las evaluaciones del instituto y puede invitar y agrup
    docker compose exec portal php artisan educa:superuser "Mi nombre" admin@example.com
    ```
 
-   El contenedor de `portal` se conecta a Supabase local (`host.docker.internal:54422` y API `54421`) y ejecuta `php artisan migrate --force` automáticamente al iniciar. Si deseas personalizar puertos locales, define `PORTAL_PORT`, `AGENTS_PORT`, `VISION_PORT`, `INGESTION_PORT`, `SUPABASE_DB_PORT` o `SUPABASE_DOCKER_URL` en tu entorno.
+   El contenedor de `portal` se conecta a Supabase local (`host.docker.internal:54422` y API `54421`) y ejecuta `php artisan migrate --force` automáticamente al iniciar. Si deseas personalizar puertos locales, define `PORTAL_PORT`, `AGENTS_PORT`, `VISION_PORT`, `SUPABASE_DB_PORT` o `SUPABASE_DOCKER_URL` en tu entorno.
 
 3. Abre [el portal local](http://localhost:8080) con el superusuario y crea una institución e indica el nombre y correo de su representante. Resend envía un enlace para que el representante defina su contraseña. Si el enlace vence, el superusuario puede reenviar la invitación desde Instituciones. El representante activa su cuenta e ingresa para dar de alta a sus docentes. Los docentes activan su cuenta por correo y comparten enlaces generales. Para enviarlas por correo, configura `RESEND_API_KEY` y `RESEND_FROM` con un remitente en un dominio verificado en Resend. Para reintentar la importación al revisar un intento finalizado, pulsa **Actualizar transcripciones** para importar las respuestas cuando ElevenLabs haya terminado de procesarlas.
 

@@ -2,53 +2,20 @@
 
 namespace Tests;
 
-use App\Services\IngestionClient;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Storage;
-use Ingestion\Api;
-use Ingestion\Mineru\DownloadZipRequest;
-use Ingestion\Mineru\GetBatchResultRequest;
-use Ingestion\Mineru\MineruConnector;
-use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
+use App\Services\Mineru\DownloadZipRequest;
+use App\Services\Mineru\GetBatchResultRequest;
+use App\Services\Mineru\MineruConnector;
+use App\Services\PageInterpreter;
+use Illuminate\Http\Client\Factory;
 use Saloon\Http\Faking\MockClient;
 use Saloon\Http\Faking\MockResponse;
 
 trait WithIngestion
 {
-    // Share the test's SQLite transaction and HTTP fakes across the service boundary.
     protected function setUpWithIngestion(): void
     {
-        foreach ([
-            'Mineru/MineruConnector',
-            'Mineru/CreateBatchUploadRequest',
-            'Mineru/GetBatchResultRequest',
-            'Mineru/UploadPresignedFileRequest',
-            'Mineru/DownloadZipRequest',
-            'Api',
-            'Documents',
-            'BookIndexer',
-            'PageInterpreter',
-        ] as $class) {
-            require_once dirname(__DIR__, 2)."/ingestion/src/{$class}.php";
-        }
         $this->fakePageDecisions([['continue', '']]);
         $this->app->instance(MineruConnector::class, new MineruConnector('mineru-test-key'));
-        $this->app->instance(IngestionClient::class, new class extends IngestionClient {
-            protected function send(string $operation, array $data, ?TemporaryUploadedFile $file): array
-            {
-                $api = new Api(
-                    DB::connection(),
-                    Http::getFacadeRoot(),
-                    'mineru-test-key',
-                    Storage::disk('local')->path(''),
-                    app(\Ingestion\PageInterpreter::class),
-                    app(MineruConnector::class),
-                );
-
-                return $api->handle($operation, $data, $file);
-            }
-        });
     }
 
     protected function fakeMineruZip(string $zipBytes): void
@@ -65,7 +32,7 @@ trait WithIngestion
 
     protected function fakePageDecisions(array $decisions): void
     {
-        $http = new \Illuminate\Http\Client\Factory();
+        $http = new Factory();
         $http->preventStrayRequests();
         $sequence = $http->sequence();
         foreach ($decisions as [$action, $title]) {
@@ -74,6 +41,6 @@ trait WithIngestion
             ]])]]]]]]);
         }
         $http->fake(['generativelanguage.googleapis.com/*' => $sequence]);
-        $this->app->instance(\Ingestion\PageInterpreter::class, new \Ingestion\PageInterpreter($http, 'test', 'test'));
+        $this->app->instance(PageInterpreter::class, new PageInterpreter($http, 'test', 'test'));
     }
 }

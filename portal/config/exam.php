@@ -2,10 +2,9 @@
 
 return [
     'ecuador_key' => env('ECUADORAPI_KEY'),
-    'ingestion_url' => env('INGESTION_URL', 'http://127.0.0.1:8003'),
-    'ingestion_token' => env('INGESTION_TOKEN'),
+    'mineru_key' => env('MINERU_API_KEY'),
     'mineru_model' => env('MINERU_MODEL_VERSION') ?: 'vlm',
-    'llama_tier' => env('LLAMA_PARSE_TIER') ?: 'cost_effective',
+    'mineru_language' => env('MINERU_LANGUAGE') ?: 'latin',
     'gemini_key' => env('GEMINI_API_KEY'),
     'gemini_model' => env('GEMINI_MODEL') ?: 'gemini-2.5-flash',
     'agents_url' => env('AGENTS_URL', 'http://127.0.0.1:8001'),

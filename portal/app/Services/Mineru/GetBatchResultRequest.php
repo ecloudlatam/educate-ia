@@ -1,6 +1,6 @@
 <?php
 
-namespace Ingestion\Mineru;
+namespace App\Services\Mineru;
 
 use Saloon\Enums\Method;
 use Saloon\Http\Request;

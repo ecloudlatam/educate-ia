@@ -1,6 +1,6 @@
 <?php
 
-namespace Ingestion\Mineru;
+namespace App\Services\Mineru;
 
 use Saloon\Http\Auth\TokenAuthenticator;
 use Saloon\Http\Connector;
@@ -25,7 +25,7 @@ final class MineruConnector extends Connector
     protected int $requestTimeout = 90;
 
     public function __construct(
-        private string $apiKey,
+        private ?string $apiKey = null,
         private string $baseUrl = 'https://mineru.net/api/v4',
     ) {}
 
@@ -36,10 +36,11 @@ final class MineruConnector extends Connector
 
     protected function defaultAuth(): TokenAuthenticator
     {
-        if ($this->apiKey === '') {
-            throw new \RuntimeException('Falta configurar MINERU_API_KEY en ingesta');
+        $key = trim((string) ($this->apiKey ?? config('exam.mineru_key', '')));
+        if ($key === '') {
+            throw new \RuntimeException('Falta configurar MINERU_API_KEY en el portal');
         }
 
-        return new TokenAuthenticator($this->apiKey);
+        return new TokenAuthenticator($key);
     }
 }

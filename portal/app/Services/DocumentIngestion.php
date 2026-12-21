@@ -1,35 +1,29 @@
 <?php
 
-namespace Ingestion;
+namespace App\Services;
 
-use Illuminate\Database\ConnectionInterface;
+use App\Services\Mineru\CreateBatchUploadRequest;
+use App\Services\Mineru\DownloadZipRequest;
+use App\Services\Mineru\GetBatchResultRequest;
+use App\Services\Mineru\MineruConnector;
+use App\Services\Mineru\UploadPresignedFileRequest;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use Ingestion\Mineru\CreateBatchUploadRequest;
-use Ingestion\Mineru\DownloadZipRequest;
-use Ingestion\Mineru\GetBatchResultRequest;
-use Ingestion\Mineru\MineruConnector;
-use Ingestion\Mineru\UploadPresignedFileRequest;
 use Saloon\Http\Faking\MockClient;
+use Saloon\Http\Response;
 use Saloon\Http\SoloRequest;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
-class Documents
+class DocumentIngestion
 {
-    public ?array $usage = null;
-
-    private MineruConnector $mineru;
-
     public function __construct(
-        private ConnectionInterface $db,
-        private string $mineruKey,
-        private string $storage,
+        private MineruConnector $mineru,
         private BookIndexer $indexer,
-        ?MineruConnector $mineru = null,
-    ) {
-        $this->mineru = $mineru ?? new MineruConnector($this->mineruKey);
-    }
+        private ApiUsageLogger $usageLogger,
+    ) {}
 
-    private function sendSolo(SoloRequest $request): \Saloon\Http\Response
+    private function sendSolo(SoloRequest $request): Response
     {
         $mock = $this->mineru->getMockClient();
 
@@ -42,6 +36,11 @@ class Documents
      */
     public function upload(UploadedFile $file, array $options = []): array
     {
+        if (! $file->isValid() || $file->getSize() > 150 * 1024 * 1024
+            || ! in_array($file->getMimeType(), ['text/plain', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], true)) {
+            throw new \InvalidArgumentException('Archivo inválido');
+        }
+
         if ($file->getMimeType() === 'text/plain') {
             return [
                 'body' => '',
@@ -55,9 +54,9 @@ class Documents
             ];
         }
 
-        $modelVersion = strtolower((string) ($options['tier'] ?? getenv('MINERU_MODEL_VERSION') ?: 'vlm')) === 'pipeline' ? 'pipeline' : 'vlm';
+        $modelVersion = strtolower((string) ($options['tier'] ?? config('exam.mineru_model', 'vlm'))) === 'pipeline' ? 'pipeline' : 'vlm';
         $extractImages = (bool) ($options['extract_images'] ?? true);
-        $language = (string) (getenv('MINERU_LANGUAGE') ?: 'latin');
+        $language = (string) config('exam.mineru_language', 'latin');
 
         $startedAt = hrtime(true);
         $batchRes = $this->mineru->send(new CreateBatchUploadRequest(
@@ -86,7 +85,7 @@ class Documents
             }
         }
 
-        $this->usage = [
+        $this->usageLogger->record([
             'group_id' => $options['group_id'] ?? null,
             'provider' => 'mineru',
             'model' => $modelVersion,
@@ -95,7 +94,7 @@ class Documents
             'response_payload' => ['batch_id' => $batchId],
             'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
             'status' => 'succeeded',
-        ];
+        ]);
 
         return [
             'body' => '',
@@ -113,6 +112,26 @@ class Documents
      * @return array<string, mixed>|null
      */
     public function result(string $job, ?object $material = null): ?array
+    {
+        $materialId = $material ? (int) $material->id : 0;
+        $lock = $materialId > 0 && DB::connection()->getDriverName() === 'pgsql';
+        if ($lock && ! DB::selectOne('select pg_try_advisory_lock(?) as acquired', [$materialId])->acquired) {
+            return null;
+        }
+
+        try {
+            return $this->fetchAndIndex($job, $material);
+        } finally {
+            if ($lock) {
+                DB::selectOne('select pg_advisory_unlock(?)', [$materialId]);
+            }
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function fetchAndIndex(string $job, ?object $material): ?array
     {
         $startedAt = hrtime(true);
         $options = $material && ! empty($material->parse_options)
@@ -175,7 +194,7 @@ class Documents
         }
 
         $estimatedTokens = max(1, (int) ceil(mb_strlen($combinedMarkdown) / 4));
-        $this->usage = [
+        $this->usageLogger->record([
             'institution_id' => $material->institution_id ?? null,
             'group_id' => $material->group_id ?? null,
             'user_id' => $material->user_id ?? null,
@@ -198,7 +217,7 @@ class Documents
             'total_tokens' => $estimatedTokens,
             'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
             'status' => 'succeeded',
-        ];
+        ]);
 
         return [
             'document' => mb_substr($combinedMarkdown, 0, 64000),
@@ -358,7 +377,7 @@ class Documents
         }
 
         try {
-            $this->db->table('book_images')->where('material_id', $materialId)->delete();
+            DB::table('book_images')->where('material_id', $materialId)->delete();
             $saved = $idx = 0;
             foreach (array_slice($zipImages, 0, 250, true) as $base => $entryName) {
                 $bytes = $zip->getFromName($entryName);
@@ -372,13 +391,9 @@ class Documents
                 $mime = in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : "image/{$ext}";
                 $safe = Str::slug(pathinfo($base, PATHINFO_FILENAME)) ?: ('img-'.($idx + 1));
                 $storagePath = "book-images/{$materialId}/p{$page}-{$idx}-{$safe}.{$ext}";
-                $target = $this->storage.'/'.$storagePath;
-                if (! is_dir(dirname($target)) && ! mkdir(dirname($target), 0750, true) && ! is_dir(dirname($target))) {
-                    throw new \RuntimeException('No se pudo crear el directorio de imágenes');
-                }
-                file_put_contents($target, $bytes);
+                Storage::disk('local')->put($storagePath, $bytes);
 
-                $this->db->table('book_images')->insert([
+                DB::table('book_images')->insert([
                     'material_id' => $materialId,
                     'section_id' => null,
                     'page_number' => $page,
@@ -387,7 +402,7 @@ class Documents
                     'mime_type' => $mime,
                     'size_bytes' => strlen($bytes),
                     'caption' => mb_substr($caption, 0, 500),
-                    'created_at' => new \DateTimeImmutable(),
+                    'created_at' => now(),
                 ]);
                 $saved++;
                 $idx++;

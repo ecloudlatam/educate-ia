@@ -9,15 +9,12 @@ class Questionnaire
 {
     public function upload(TemporaryUploadedFile $file, array $options = []): array
     {
-        return app(IngestionClient::class)->request('upload', $options, $file);
+        return app(DocumentIngestion::class)->upload($file, $options);
     }
 
     public function result(string $job, ?object $material = null): ?array
     {
-        return app(IngestionClient::class)->request('result', [
-            'job' => $job,
-            'materialId' => $material?->id,
-        ]);
+        return app(DocumentIngestion::class)->result($job, $material);
     }
 
     public static function checkExpected(string $body, ?string $expected): void
