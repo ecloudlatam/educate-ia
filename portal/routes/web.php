@@ -11,6 +11,14 @@ use Illuminate\Support\Facades\Route;
 Route::view('/', 'landing')->name('landing');
 Route::redirect('/login', '/admin/login')->name('login');
 Route::get('/representantes/{user}/activar/{token}', [RepresentativeInvitationController::class, 'show']);
+Route::get('/mineru/source/{material}/{filename}', function (int $material, string $filename) {
+    $row = \Illuminate\Support\Facades\DB::table('materials')->where('id', $material)->first(['parse_options']);
+    $opts = $row && ! empty($row->parse_options) ? (json_decode((string) $row->parse_options, true) ?: []) : [];
+    $expected = 'pending-uploads/'.$filename;
+    abort_unless(($opts['pending_path'] ?? null) === $expected && \Illuminate\Support\Facades\Storage::disk('local')->exists($expected), 404);
+
+    return response()->file(\Illuminate\Support\Facades\Storage::disk('local')->path($expected));
+})->whereNumber('material')->where('filename', '[a-f0-9-]+\.(pdf|docx)')->middleware('signed')->name('mineru.source');
 Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [AdministrationController::class, 'index'])->name('dashboard');
     Route::get('/teacher', [TeacherController::class, 'index'])->name('teacher.dashboard');

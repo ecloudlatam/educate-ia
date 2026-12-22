@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Http\Integrations\Mineru\MineruConnector;
 use App\Http\Integrations\Mineru\Requests\CreateBatchUploadRequest;
+use App\Http\Integrations\Mineru\Requests\CreateUrlExtractTaskRequest;
 use App\Http\Integrations\Mineru\Requests\DownloadZipRequest;
 use App\Http\Integrations\Mineru\Requests\GetBatchResultRequest;
+use App\Http\Integrations\Mineru\Requests\GetTaskResultRequest;
 use App\Http\Integrations\Mineru\Requests\UploadPresignedFileRequest;
 use App\Jobs\UploadDocumentToMineru;
 use App\Services\DocumentIngestion;
@@ -141,5 +143,72 @@ class DocumentIngestionTest extends TestCase
         $this->assertFalse(Storage::disk('local')->exists($staged['pending_path']));
         $this->assertDatabaseHas('materials', ['id' => $materialId, 'parse_job' => 'batch-async-99']);
         $this->assertDatabaseHas('api_consumptions', ['material_id' => $materialId, 'provider' => 'mineru']);
+    }
+
+    public function test_public_https_app_uses_signed_url_pull_and_cleans_file_on_completion(): void
+    {
+        Storage::fake('local');
+        config(['app.url' => 'https://educate-ia-production.up.railway.app']);
+        $this->fakePageDecisions([['chapter', 'Unidad 1']]);
+
+        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_url_');
+        $zip = new \ZipArchive();
+        $zip->open($tmpZip, \ZipArchive::OVERWRITE);
+        $zip->addFromString('book_content_list.json', json_encode([
+            ['type' => 'text', 'text' => 'Unidad 1', 'text_level' => 1, 'page_idx' => 0],
+        ], JSON_THROW_ON_ERROR));
+        $zip->close();
+        $zipBytes = (string) file_get_contents($tmpZip);
+        @unlink($tmpZip);
+
+        $capturedUrl = null;
+        $mock = new MockClient([
+            CreateUrlExtractTaskRequest::class => function ($pending) use (&$capturedUrl) {
+                $capturedUrl = $pending->body()->get('url');
+
+                return MockResponse::make(['code' => 0, 'msg' => 'ok', 'data' => ['task_id' => 'task-url-77']]);
+            },
+            GetTaskResultRequest::class => MockResponse::make([
+                'code' => 0,
+                'data' => ['task_id' => 'task-url-77', 'state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/url.zip'],
+            ]),
+            DownloadZipRequest::class => MockResponse::make($zipBytes, 200, ['Content-Type' => 'application/zip']),
+        ]);
+        $this->app->instance(MineruConnector::class, (new MineruConnector('mineru-test-key'))->withMockClient($mock));
+
+        $pdf = UploadedFile::fake()->createWithContent('grande.pdf', "%PDF-1.4\n%%EOF");
+        $staged = app(DocumentIngestion::class)->stageUpload($pdf, ['tier' => 'vlm']);
+
+        $tenant = (int) DB::table('institutions')->insertGetId(['name' => 'Inst']);
+        $user = \App\Models\User::factory()->create(['institution_id' => $tenant, 'role' => 'teacher']);
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $user->id,
+            'kind' => 'questions',
+            'title' => 'Libro URL',
+            'body' => '',
+            'parse_job' => $staged['parse_job'],
+            'parse_options' => $staged['parse_options'],
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        (new UploadDocumentToMineru($materialId, $staged['pending_path'], 'grande.pdf', 'vlm', true, null, $user->id, $tenant))
+            ->handle(app(DocumentIngestion::class));
+
+        $this->assertNotNull($capturedUrl);
+        $this->assertStringContainsString('/mineru/source/'.$materialId.'/', (string) $capturedUrl);
+        $this->assertDatabaseHas('materials', ['id' => $materialId, 'parse_job' => 'task:task-url-77']);
+        $this->assertTrue(Storage::disk('local')->exists($staged['pending_path']));
+
+        // Unsigned request must be rejected (403); signed URL serves the PDF
+        $this->get('/mineru/source/'.$materialId.'/'.basename($staged['pending_path']))->assertForbidden();
+        $signedPath = parse_url((string) $capturedUrl, PHP_URL_PATH).'?'.parse_url((string) $capturedUrl, PHP_URL_QUERY);
+        $this->get($signedPath)->assertOk();
+
+        $material = DB::table('materials')->find($materialId);
+        $done = app(DocumentIngestion::class)->result('task:task-url-77', $material);
+        $this->assertSame(1, $done['page_count']);
+        $this->assertFalse(Storage::disk('local')->exists($staged['pending_path']));
     }
 }

@@ -4,11 +4,14 @@ namespace App\Services;
 
 use App\Http\Integrations\Mineru\MineruConnector;
 use App\Http\Integrations\Mineru\Requests\CreateBatchUploadRequest;
+use App\Http\Integrations\Mineru\Requests\CreateUrlExtractTaskRequest;
 use App\Http\Integrations\Mineru\Requests\DownloadZipRequest;
 use App\Http\Integrations\Mineru\Requests\GetBatchResultRequest;
+use App\Http\Integrations\Mineru\Requests\GetTaskResultRequest;
 use App\Http\Integrations\Mineru\Requests\UploadPresignedFileRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Saloon\Http\Faking\MockClient;
 use Saloon\Http\Response;
@@ -96,8 +99,26 @@ class DocumentIngestion
         ];
     }
 
+    private function canUsePublicUrlPull(?int $materialId): bool
+    {
+        if (! $materialId) {
+            return false;
+        }
+        $appUrl = (string) config('app.url', '');
+        $parts = parse_url($appUrl);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+
+        return $scheme === 'https'
+            && $host !== ''
+            && ! in_array($host, ['localhost', '127.0.0.1', '::1'], true)
+            && ! str_ends_with($host, '.test')
+            && ! str_ends_with($host, '.local');
+    }
+
     /**
-     * Sube a MinerU un archivo previamente guardado en Storage::disk('local') (usado por el Job en cola).
+     * Sube o registra en MinerU un archivo previamente guardado en Storage::disk('local') (usado por el Job en cola).
+     * En producción HTTPS pública entrega una URL firmada temporal para que MinerU descargue el archivo sin timeout en el worker.
      *
      * @param  array{material_id?: int|null, tier?: string, extract_images?: bool, group_id?: int|null, user_id?: int|null, institution_id?: int|null}  $options
      * @return array{parse_job: string, parse_options: string}
@@ -112,8 +133,54 @@ class DocumentIngestion
         $extractImages = (bool) ($options['extract_images'] ?? true);
         $language = (string) config('exam.mineru_language', 'latin');
         $sizeBytes = (int) Storage::disk('local')->size($storagePath);
+        $materialId = isset($options['material_id']) ? (int) $options['material_id'] : null;
 
         $startedAt = hrtime(true);
+
+        if ($this->canUsePublicUrlPull($materialId)) {
+            $signedUrl = URL::temporarySignedRoute('mineru.source', now()->addHours(6), [
+                'material' => $materialId,
+                'filename' => basename($storagePath),
+            ]);
+            $taskRes = $this->mineru->send(new CreateUrlExtractTaskRequest(
+                url: $signedUrl,
+                modelVersion: $modelVersion,
+                language: $language,
+            ));
+            if (($taskRes->json('code') ?? -1) !== 0) {
+                throw new \RuntimeException('MinerU rechazó la tarea por URL: '.(string) ($taskRes->json('msg') ?? 'error'));
+            }
+            $taskId = (string) ($taskRes->json('data.task_id') ?? '');
+            if ($taskId === '') {
+                throw new \RuntimeException('MinerU no devolvió task_id.');
+            }
+
+            $this->usageLogger->record([
+                'institution_id' => $options['institution_id'] ?? null,
+                'group_id' => $options['group_id'] ?? null,
+                'user_id' => $options['user_id'] ?? null,
+                'material_id' => $materialId,
+                'provider' => 'mineru',
+                'model' => $modelVersion,
+                'extracted_type' => $extractImages ? 'Envío PDF/DOCX a MinerU por URL firmada' : 'Envío PDF/DOCX a MinerU',
+                'request_payload' => ['filename' => $originalName, 'size_bytes' => $sizeBytes, 'model_version' => $modelVersion, 'mode' => 'url_pull'],
+                'response_payload' => ['task_id' => $taskId],
+                'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
+                'status' => 'succeeded',
+            ]);
+
+            return [
+                'parse_job' => 'task:'.$taskId,
+                'parse_options' => json_encode([
+                    'provider' => 'mineru',
+                    'tier' => $modelVersion,
+                    'extract_images' => $extractImages,
+                    'original_name' => $originalName,
+                    'pending_path' => $storagePath,
+                ], JSON_THROW_ON_ERROR),
+            ];
+        }
+
         $batchRes = $this->mineru->send(new CreateBatchUploadRequest(
             filename: $originalName,
             modelVersion: $modelVersion,
@@ -147,7 +214,7 @@ class DocumentIngestion
             'institution_id' => $options['institution_id'] ?? null,
             'group_id' => $options['group_id'] ?? null,
             'user_id' => $options['user_id'] ?? null,
-            'material_id' => $options['material_id'] ?? null,
+            'material_id' => $materialId,
             'provider' => 'mineru',
             'model' => $modelVersion,
             'extracted_type' => $extractImages ? 'Subida PDF/DOCX a MinerU con figuras' : 'Subida PDF/DOCX a MinerU',
@@ -278,11 +345,12 @@ class DocumentIngestion
         $extractImages = (bool) ($options['extract_images'] ?? ($material !== null));
         $modelVersion = (string) ($options['tier'] ?? 'vlm');
 
-        $res = $this->mineru->send(new GetBatchResultRequest($job));
+        $isTask = str_starts_with($job, 'task:');
+        $res = $this->mineru->send($isTask ? new GetTaskResultRequest(substr($job, 5)) : new GetBatchResultRequest($job));
         if (($res->json('code') ?? -1) !== 0) {
             throw new \RuntimeException('MinerU error: '.(string) ($res->json('msg') ?? 'error'));
         }
-        $entry = $res->json('data.extract_result.0');
+        $entry = $isTask ? $res->json('data') : $res->json('data.extract_result.0');
         if (! is_array($entry)) {
             return null;
         }
@@ -291,6 +359,9 @@ class DocumentIngestion
             return null;
         }
         if ($state !== 'done') {
+            if (! empty($options['pending_path'])) {
+                Storage::disk('local')->delete((string) $options['pending_path']);
+            }
             throw new \RuntimeException('MinerU finalizó con estado '.$state.': '.(string) ($entry['err_msg'] ?? ''));
         }
         $zipUrl = (string) ($entry['full_zip_url'] ?? '');
@@ -356,6 +427,11 @@ class DocumentIngestion
             'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
             'status' => 'succeeded',
         ]);
+
+        if (! empty($options['pending_path'])) {
+            Storage::disk('local')->delete((string) $options['pending_path']);
+            unset($options['pending_path']);
+        }
 
         return [
             'document' => mb_substr($combinedMarkdown, 0, 64000),
