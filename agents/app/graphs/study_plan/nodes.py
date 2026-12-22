@@ -19,6 +19,7 @@ from app.domain.study_plan import (
 from app.graphs.questions.sanitizer import clean_and_sample_excerpt
 from app.graphs.study_plan.prompts import (
     BOOK_OVERVIEW_SYSTEM_PROMPT,
+    CONVERSATION_SPECIALIST_SYSTEM_PROMPT,
     DOCUMENT_GENERATOR_SYSTEM_PROMPT,
     ERCA_PLANNER_SYSTEM_PROMPT,
     INTENT_ROUTER_SYSTEM_PROMPT,
@@ -194,6 +195,71 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
         page_end = page_start
 
     intent = parsed.intent
+    doc_kind = parsed.document_kind
+    lower_msg = user_message.lower().strip()
+    has_material_context = bool(
+        state.get("current_plan") or state.get("scope_summary") or state.get("slice_excerpt")
+    )
+    doc_triggers = (
+        "genera pdf",
+        "generar pdf",
+        "genera el pdf",
+        "genera un pdf",
+        "genera documento",
+        "generar documento",
+        "genera el documento",
+        "genera un documento",
+        "exporta pdf",
+        "exportar pdf",
+        "descargar pdf",
+        "documento físico",
+        "documento fisico",
+        "prueba pdf",
+        "examen pdf",
+        "taller pdf",
+        "word",
+        "docx",
+    )
+    if has_material_context and any(t in lower_msg for t in doc_triggers):
+        intent = "generate_document"
+        if not doc_kind:
+            if any(w in lower_msg for w in ("examen", "prueba", "evaluación", "evaluacion", "cuestionario")):
+                doc_kind = "exam"
+            elif any(w in lower_msg for w in ("taller", "hoja de trabajo", "hoja de actividades")):
+                doc_kind = "worksheet"
+            elif "guía" in lower_msg or "guia" in lower_msg:
+                doc_kind = "study_guide"
+            else:
+                doc_kind = "study_plan_doc"
+
+    revision_verbs = (
+        "cambia",
+        "ajusta",
+        "modifica",
+        "corrige",
+        "quita",
+        "agrega",
+        "añade",
+        "reemplaza",
+        "refuta",
+        "enfócate",
+        "enfocate",
+        "no me parece",
+        "corta",
+        "amplía",
+        "amplia",
+    )
+    is_short_question = (
+        len(lower_msg) <= 75
+        and not any(v in lower_msg for v in revision_verbs)
+        and (
+            lower_msg.startswith(("¿", "que ", "qué ", "cual ", "cuál ", "como ", "cómo ", "por que", "por qué", "donde ", "dónde "))
+            or lower_msg.endswith("?")
+        )
+    )
+    if is_short_question and intent in {"revise_summary", "revise_plan"}:
+        intent = "question"
+
     # Guard against invalid transitions
     if intent == "approve_summary" and not state.get("scope_summary"):
         intent = "question"
@@ -201,16 +267,14 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
         intent = "question"
     if intent == "revise_plan" and not state.get("current_plan"):
         intent = "approve_summary" if state.get("scope_summary") else "question"
-    if intent == "generate_document" and not (
-        state.get("current_plan") or state.get("scope_summary") or state.get("slice_excerpt")
-    ):
+    if intent == "generate_document" and not has_material_context:
         intent = "question"
     if intent == "select_scope" and page_start is None and not filtered_sections:
         intent = "question"
 
     updates: dict[str, Any] = {
         "intent": intent,
-        "document_kind": parsed.document_kind,
+        "document_kind": doc_kind,
         "feedback": parsed.feedback or user_message,
         "assistant_message": parsed.reply,
         "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
@@ -647,27 +711,81 @@ async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
 
 
 async def answer_conversation(state: StudyPlanGraphState) -> dict[str, Any]:
-    """Responde dudas generales o pide aclaración de páginas sin perder el contexto del hilo."""
+    """Especialista conversacional: responde preguntas y aclaraciones del docente con el contexto real del libro y del plan."""
+    user_message = (state.get("user_message") or "").strip()
     reply = (state.get("assistant_message") or "").strip()
-    if not reply:
-        stage = state.get("stage") or "awaiting_scope"
-        if stage == "awaiting_scope":
-            reply = (
-                "Indícame de qué página a qué página o qué unidad del libro quieres trabajar "
-                "para preparar primero el resumen y luego tu planificación ERCA."
-            )
-        elif stage == "awaiting_summary_approval":
-            reply = (
-                "¿Te parece bien el resumen actual para generar la planificación ERCA, "
-                "o prefieres que ajustemos algún punto o cambiemos de páginas?"
-            )
-        else:
-            reply = (
-                "Tu planificación ERCA ya está lista. Puedes pedirme ajustar cualquier fase "
-                "(Experiencia, Reflexión, Conceptualización o Aplicación) o elegir otra unidad del libro."
-            )
+    if reply and len(reply) >= 60:
+        return {
+            "action": "reply",
+            "assistant_message": reply,
+            "plan_updated": False,
+        }
+
+    model_name = state.get("model_name") or get_default_gemini_model()
+    run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
+    excerpt, _ = clean_and_sample_excerpt(state.get("slice_excerpt") or "", 12000)
+
+    user_prompt = (
+        f'Libro: "{state.get("book_title")}" (etapa actual: {state.get("stage") or "awaiting_scope"}).\n'
+        f"Resumen general del libro: {state.get('book_summary') or 'N/A'}\n"
+        f"Resumen del tramo activo: {state.get('scope_summary') or '(aún no seleccionado)'}\n"
+        + (
+            f"Plan ERCA actual (JSON): {json.dumps(state.get('current_plan'), ensure_ascii=False)}\n"
+            if state.get("current_plan")
+            else "Plan ERCA actual: todavía no se ha generado.\n"
+        )
+        + (f"Extracto del contenido del tramo:\n{excerpt}\n\n" if excerpt else "\n")
+        + f"Historial reciente:\n{_format_history(state.get('history') or [])}\n\n"
+        + f"PREGUNTA O MENSAJE DEL DOCENTE:\n{user_message}"
+    )
+
+    started = time.perf_counter()
+    llm = llm_infra.build_llm(model_name)
+    raw = await llm.ainvoke(
+        [SystemMessage(content=CONVERSATION_SPECIALIST_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
+    )
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    content = getattr(raw, "content", "")
+    if isinstance(content, list):
+        reply_text = " ".join(
+            str(part.get("text") if isinstance(part, dict) else part).strip() for part in content
+        ).strip()
+    else:
+        reply_text = str(content or "").strip()
+    prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(raw)
+
+    if not reply_text:
+        reply_text = (
+            "Indícame qué unidad o rango de páginas del libro quieres trabajar para presentarte directamente "
+            "la propuesta completa de planificación ERCA."
+        )
+
     return {
         "action": "reply",
-        "assistant_message": reply,
+        "assistant_message": reply_text,
         "plan_updated": False,
+        "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
+        "traces": [
+            {
+                "node": "answer_conversation",
+                "label": "Especialista Pedagógico (Aclaración)",
+                "status": "succeeded",
+                "tokens": total_tok,
+                "langsmith_run_id": run_id,
+            }
+        ],
+        "consumption_logs": [
+            _log_entry(
+                model_name=model_name,
+                extracted_type="LangGraph · Plan Estudio (Aclaración)",
+                node="answer_conversation",
+                run_id=run_id,
+                prompt_tok=prompt_tok,
+                comp_tok=comp_tok,
+                total_tok=total_tok,
+                duration_ms=duration_ms,
+                status="succeeded",
+                response_payload={"stage": state.get("stage")},
+            )
+        ],
     }

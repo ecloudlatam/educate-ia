@@ -406,9 +406,9 @@
 
                     <div
                         class="sp-scroll-area"
-                        x-data
-                        x-init="$el.scrollTop = $el.scrollHeight"
-                        x-effect="$el.scrollTop = $el.scrollHeight"
+                        data-msg-count="{{ $plan->messages->count() }}"
+                        x-data="{ scrollBottom() { this.$nextTick(() => { this.$el.scrollTop = this.$el.scrollHeight; }); } }"
+                        x-init="scrollBottom(); new MutationObserver(() => scrollBottom()).observe($el, { childList: true, subtree: true });"
                     >
                         @foreach ($plan->messages as $msg)
                             <div class="sp-bubble-row {{ $msg->role === 'user' ? 'is-user' : 'is-assistant' }}">
@@ -464,9 +464,18 @@
                             @elseif ($plan->stage === 'plan_generated')
                                 <button
                                     type="button"
+                                    wire:click="useQuickPrompt('Genera el documento físico imprimible en PDF de este plan de estudio ERCA.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-approve"
+                                >
+                                    Generar Plan ERCA (PDF)
+                                </button>
+                                <button
+                                    type="button"
                                     wire:click="useQuickPrompt('Genera un documento de prueba imprimible en PDF para los estudiantes basado en esta planificación.')"
                                     wire:loading.attr="disabled"
                                     class="sp-btn-approve"
+                                    style="background:#0f766e;"
                                 >
                                     Generar prueba PDF
                                 </button>

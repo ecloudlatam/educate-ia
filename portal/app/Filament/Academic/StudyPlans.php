@@ -295,8 +295,14 @@ class StudyPlans extends Page implements HasTable
         $user = auth()->user();
 
         try {
-            app(StudyPlanService::class)->sendMessage($plan, $user, $message);
+            $updatedPlan = app(StudyPlanService::class)->sendMessage($plan, $user, $message);
             $this->chatInput = '';
+            $lastMsg = $updatedPlan->messages->last();
+            if ($lastMsg && ! empty($lastMsg->meta['document_updated'])) {
+                $this->sidebarTab = 'docs';
+            } elseif ($lastMsg && ! empty($lastMsg->meta['plan_updated'])) {
+                $this->sidebarTab = 'plan';
+            }
         } catch (\Throwable $e) {
             Notification::make()
                 ->title('Error al procesar el mensaje')

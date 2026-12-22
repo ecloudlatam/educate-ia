@@ -62,7 +62,7 @@ def build_study_plan_graph(checkpointer: Any | None = None):
 
     builder.add_edge("generate_book_overview", END)
     builder.add_edge("request_scope_chunks", END)
-    builder.add_edge("summarize_slice", END)
+    builder.add_edge("summarize_slice", "generate_erca_plan")
     builder.add_edge("generate_erca_plan", END)
     builder.add_edge("revise_erca_plan", END)
     builder.add_edge("generate_document", END)
