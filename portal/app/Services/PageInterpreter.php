@@ -42,30 +42,115 @@ TEXT;
         if ($this->key === '') {
             throw new RuntimeException('Falta GEMINI_API_KEY en el portal');
         }
+
+        $response = $this->http->timeout(45)->withoutRedirecting()->withHeaders(['x-goog-api-key' => $this->key])
+            ->post($this->endpoint(), $this->buildPayload($page, $lines, $context))
+            ->throw();
+
+        return $this->parseResponse($page, count($lines), $response);
+    }
+
+    /**
+     * Interpreta un lote de páginas en paralelo usando Http::pool para acelerar libros largos.
+     *
+     * @param  list<array{page: int, lines: list<string>, context: array<string, mixed>}>  $items
+     * @return array<int, array{segments: list<array<string, mixed>>, usage: array<string, mixed>}>
+     */
+    public function interpretBatch(array $items): array
+    {
+        if ($items === []) {
+            return [];
+        }
+        if ($this->key === '') {
+            throw new RuntimeException('Falta GEMINI_API_KEY en el portal');
+        }
+        if (count($items) === 1) {
+            $item = $items[0];
+
+            return [$item['page'] => $this->interpret($item['page'], $item['lines'], $item['context'])];
+        }
+
+        $url = $this->endpoint();
+        $responses = $this->http->pool(function ($pool) use ($items, $url): void {
+            foreach ($items as $item) {
+                $pool->as((string) $item['page'])
+                    ->timeout(45)
+                    ->withoutRedirecting()
+                    ->withHeaders(['x-goog-api-key' => $this->key])
+                    ->post($url, $this->buildPayload($item['page'], $item['lines'], $item['context']));
+            }
+        });
+
+        $results = [];
+        foreach ($items as $item) {
+            $page = $item['page'];
+            $resp = $responses[(string) $page] ?? null;
+            if ($resp instanceof \Illuminate\Http\Client\Response && $resp->successful()) {
+                try {
+                    $results[$page] = $this->parseResponse($page, count($item['lines']), $resp);
+
+                    continue;
+                } catch (\Throwable) {
+                    // Fall through to single-page retry below
+                }
+            }
+            $results[$page] = $this->interpret($page, $item['lines'], $item['context']);
+        }
+
+        return $results;
+    }
+
+    private function endpoint(): string
+    {
+        return 'https://generativelanguage.googleapis.com/v1beta/models/'.rawurlencode($this->model).':generateContent';
+    }
+
+    /**
+     * @param  list<string>  $lines
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    private function buildPayload(int $page, array $lines, array $context): array
+    {
         $numbered = [];
         foreach ($lines as $i => $line) {
             $numbered[] = ($i + 1).' | '.$line;
         }
         $input = json_encode(['page' => $page, 'context' => $context, 'lines' => $numbered], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        $fields = [
+
+        return [
+            'systemInstruction' => ['parts' => [['text' => self::INSTRUCTIONS]]],
+            'contents' => [['role' => 'user', 'parts' => [['text' => $input]]]],
+            'generationConfig' => [
+                'temperature' => 0,
+                'responseMimeType' => 'application/json',
+                'responseSchema' => ['type' => 'ARRAY', 'items' => [
+                    'type' => 'OBJECT', 'properties' => self::segmentSchemaFields(), 'required' => array_keys(self::segmentSchemaFields()),
+                ]],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private static function segmentSchemaFields(): array
+    {
+        return [
             'start' => ['type' => 'INTEGER'],
             'action' => ['type' => 'STRING', 'enum' => ['chapter', 'section', 'continue', 'skip']],
             'title' => ['type' => 'STRING'],
             'topic' => ['type' => 'STRING'],
             'kind' => ['type' => 'STRING'],
         ];
-        $response = $this->http->timeout(45)->withoutRedirecting()->withHeaders(['x-goog-api-key' => $this->key])
-            ->post('https://generativelanguage.googleapis.com/v1beta/models/'.rawurlencode($this->model).':generateContent', [
-                'systemInstruction' => ['parts' => [['text' => self::INSTRUCTIONS]]],
-                'contents' => [['role' => 'user', 'parts' => [['text' => $input]]]],
-                'generationConfig' => [
-                    'temperature' => 0,
-                    'responseMimeType' => 'application/json',
-                    'responseSchema' => ['type' => 'ARRAY', 'items' => [
-                        'type' => 'OBJECT', 'properties' => $fields, 'required' => array_keys($fields),
-                    ]],
-                ],
-            ])->throw();
+    }
+
+    /**
+     * @return array{segments: list<array<string, mixed>>, usage: array<string, mixed>}
+     */
+    private function parseResponse(int $page, int $lineCount, \Illuminate\Http\Client\Response $response): array
+    {
+        $fields = self::segmentSchemaFields();
         $segments = json_decode((string) $response->json('candidates.0.content.parts.0.text'), true, 512, JSON_THROW_ON_ERROR);
         if (! is_array($segments) || ! array_is_list($segments) || ($segments[0]['start'] ?? null) !== 1) {
             throw new RuntimeException("Página $page sin cobertura completa");
@@ -73,7 +158,7 @@ TEXT;
         $previous = 0;
         foreach ($segments as $segment) {
             if (! is_array($segment) || array_diff_key($fields, $segment)
-                || ! is_int($segment['start']) || $segment['start'] <= $previous || $segment['start'] > count($lines)
+                || ! is_int($segment['start']) || $segment['start'] <= $previous || $segment['start'] > $lineCount
                 || ! in_array($segment['action'], $fields['action']['enum'], true)
                 || ! is_string($segment['kind']) || ! is_string($segment['topic']) || ! is_string($segment['title'])
                 || (in_array($segment['action'], ['chapter', 'section'], true) && trim($segment['title']) === '')) {

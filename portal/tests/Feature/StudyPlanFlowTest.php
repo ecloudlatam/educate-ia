@@ -186,7 +186,7 @@ class StudyPlanFlowTest extends TestCase
         $docxBytes = $docxResp->getContent();
         $this->assertStringStartsWith('PK', $docxBytes);
 
-        // Verify the generated Word file contains valid OOXML tables (<w:tbl>) with the ERCA grid
+        // Verify the generated Word file contains valid vertical flowing OOXML paragraphs (not table layout)
         $tmpDocx = tempnam(sys_get_temp_dir(), 'verify_docx_');
         file_put_contents($tmpDocx, $docxBytes);
         $zip = new \ZipArchive;
@@ -197,8 +197,8 @@ class StudyPlanFlowTest extends TestCase
 
         $dom = new \DOMDocument;
         $this->assertTrue($dom->loadXML($xml));
-        $this->assertStringContainsString('<w:tbl>', $xml);
-        $this->assertStringContainsString('Matriz de Planificación Metodológica ERCA', $xml);
+        $this->assertStringNotContainsString('<w:tbl>', $xml);
+        $this->assertStringContainsString('Desarrollo Metodológico ERCA', $xml);
         $this->assertStringContainsString('Experiencia (15 min)', $xml);
 
         // Another institution's user must not download this study plan's document

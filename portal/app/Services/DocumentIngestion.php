@@ -476,19 +476,35 @@ class DocumentIngestion
             $chunkJobs[] = ['zip_url' => $zipUrl, 'offset' => 0];
         }
 
-        $tmpZips = [];
+        $materialIdForCache = $material ? (int) $material->id : 0;
+        $cacheDir = $materialIdForCache > 0 ? "mineru-cache/{$materialIdForCache}" : null;
+        $ephemeralZips = [];
+        $completedIndexing = false;
         try {
             $validPages = [];
             $zipBundles = [];
             foreach ($chunkJobs as $chunkIdx => $chunkJob) {
-                $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_');
-                if ($tmpZip === false) {
-                    throw new \RuntimeException('No se pudo crear archivo temporal ZIP.');
+                if ($cacheDir !== null) {
+                    $cachedRel = "{$cacheDir}/chunk-{$chunkIdx}.zip";
+                    if (! Storage::disk('local')->exists($cachedRel) || Storage::disk('local')->size($cachedRel) === 0) {
+                        $partRel = "{$cachedRel}.part";
+                        Storage::disk('local')->put($partRel, $this->sendSolo(new DownloadZipRequest($chunkJob['zip_url']))->body());
+                        $partAbs = Storage::disk('local')->path($partRel);
+                        $finalAbs = Storage::disk('local')->path($cachedRel);
+                        @rename($partAbs, $finalAbs);
+                    }
+                    $zipPath = Storage::disk('local')->path($cachedRel);
+                } else {
+                    $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_');
+                    if ($tmpZip === false) {
+                        throw new \RuntimeException('No se pudo crear archivo temporal ZIP.');
+                    }
+                    $ephemeralZips[] = $tmpZip;
+                    file_put_contents($tmpZip, $this->sendSolo(new DownloadZipRequest($chunkJob['zip_url']))->body());
+                    $zipPath = $tmpZip;
                 }
-                $tmpZips[] = $tmpZip;
-                file_put_contents($tmpZip, $this->sendSolo(new DownloadZipRequest($chunkJob['zip_url']))->body());
 
-                ['pages' => $chunkPages, 'images' => $zipImages, 'meta' => $imageMeta] = $this->parseZip($tmpZip);
+                ['pages' => $chunkPages, 'images' => $zipImages, 'meta' => $imageMeta] = $this->parseZip($zipPath);
                 $offset = $chunkJob['offset'];
                 if ($offset > 0 && $chunkPages !== []) {
                     $minPage = min(array_column($chunkPages, 'page'));
@@ -507,7 +523,7 @@ class DocumentIngestion
                     $validPages[$pg['page']] = $pg;
                 }
                 if ($zipImages !== []) {
-                    $zipBundles[] = ['path' => $tmpZip, 'images' => $zipImages, 'meta' => $imageMeta];
+                    $zipBundles[] = ['path' => $zipPath, 'images' => $zipImages, 'meta' => $imageMeta];
                 }
             }
 
@@ -519,6 +535,8 @@ class DocumentIngestion
 
             $combinedMarkdown = implode("\n\n", array_column($validPages, 'markdown'));
             if ($material === null) {
+                $completedIndexing = true;
+
                 return ['document' => $combinedMarkdown];
             }
 
@@ -535,9 +553,13 @@ class DocumentIngestion
             if ($indexStats === null) {
                 return null;
             }
+            $completedIndexing = true;
         } finally {
-            foreach ($tmpZips as $tmpZip) {
+            foreach ($ephemeralZips as $tmpZip) {
                 @unlink($tmpZip);
+            }
+            if ($completedIndexing && $cacheDir !== null) {
+                Storage::disk('local')->deleteDirectory($cacheDir);
             }
         }
 

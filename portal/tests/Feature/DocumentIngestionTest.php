@@ -339,4 +339,55 @@ class DocumentIngestionTest extends TestCase
         $this->assertStringContainsString('El párrafo instructivo ofrece instrucciones claras.', $slice['text']);
         $this->assertStringContainsString('Escuchemos con respeto.', $slice['text']);
     }
+
+    public function test_mineru_zip_is_cached_per_material_across_pauses_and_cleaned_after_completion(): void
+    {
+        Storage::fake('local');
+        $this->fakePageDecisions([['chapter', 'Unidad 1'], ['section', 'Tema 2']]);
+
+        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_cache_');
+        $zip = new \ZipArchive();
+        $zip->open($tmpZip, \ZipArchive::OVERWRITE);
+        $zip->addFromString('book_content_list.json', json_encode([
+            ['type' => 'text', 'text' => 'Unidad 1', 'text_level' => 1, 'page_idx' => 0],
+            ['type' => 'text', 'text' => 'Tema 2', 'text_level' => 2, 'page_idx' => 1],
+        ], JSON_THROW_ON_ERROR));
+        $zip->close();
+        $zipBytes = (string) file_get_contents($tmpZip);
+        @unlink($tmpZip);
+
+        $downloads = 0;
+        $mock = new MockClient([
+            GetTaskResultRequest::class => MockResponse::make([
+                'code' => 0,
+                'data' => ['state' => 'done', 'full_zip_url' => 'https://cdn.mineru.test/cached.zip'],
+            ]),
+            DownloadZipRequest::class => function () use (&$downloads, $zipBytes) {
+                $downloads++;
+
+                return MockResponse::make($zipBytes, 200);
+            },
+        ]);
+        $this->app->instance(MineruConnector::class, (new MineruConnector('mineru-test-key'))->withMockClient($mock));
+
+        $tenant = (int) DB::table('institutions')->insertGetId(['name' => 'Inst']);
+        $user = \App\Models\User::factory()->create(['institution_id' => $tenant, 'role' => 'teacher']);
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $user->id,
+            'kind' => 'questions',
+            'title' => 'Libro Cache',
+            'body' => '',
+            'parse_job' => 'task:task-cache-1',
+            'parse_options' => json_encode(['provider' => 'mineru', 'tier' => 'vlm', 'extract_images' => false]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $material = DB::table('materials')->find($materialId);
+
+        $done = app(DocumentIngestion::class)->result('task:task-cache-1', $material);
+        $this->assertSame(2, $done['page_count']);
+        $this->assertSame(1, $downloads);
+        $this->assertFalse(Storage::disk('local')->exists("mineru-cache/{$materialId}/chunk-0.zip"));
+    }
 }

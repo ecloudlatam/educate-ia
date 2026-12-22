@@ -11,6 +11,8 @@ class BookIndexer
 
     private const CHUNK_OVERLAP_CHARS = 240;
 
+    private const PAGE_BATCH_SIZE = 8;
+
     /**
      * Rótulos pedagógicos o pasos de taller repetitivos en libros escolares que no deben abrir sección propia en el índice.
      */
@@ -82,45 +84,91 @@ class BookIndexer
         $resolvedAnalyses = [];
         $activeChapterTitle = $activeSectionTitle = null;
 
-        foreach ($pages as $i => $page) {
+        $totalPages = count($pages);
+        $i = 0;
+        while ($i < $totalPages) {
+            $page = $pages[$i];
             $number = $page['page'];
-            $lines = preg_split('/\R/u', $page['markdown']);
             if (isset($cached[$number])) {
                 $analysis = json_decode($cached[$number], true, 512, JSON_THROW_ON_ERROR);
-            } else {
-                if ($deadline !== null && microtime(true) >= $deadline) {
-                    return null;
+                $resolvedAnalyses[$i] = $analysis;
+                foreach ($analysis['segments'] as $segment) {
+                    $segAction = $segment['action'];
+                    $segTitle = trim((string) ($segment['title'] ?? ''));
+                    if ($segAction === 'chapter' && $segTitle !== '') {
+                        $activeChapterTitle = $segTitle;
+                        $activeSectionTitle = null;
+                    } elseif ($segAction === 'section' && $segTitle !== '' && ! $this->isNonIndexCallout($segTitle, 1)) {
+                        $activeSectionTitle = $segTitle;
+                    }
                 }
-                $context = [
-                    'chapter' => $activeChapterTitle,
-                    'section' => $activeSectionTitle,
-                    'header' => $page['header'],
-                    'footer' => $page['footer'],
-                    'previous' => mb_substr($pages[$i - 1]['markdown'] ?? '', -600),
-                    'next' => mb_substr($pages[$i + 1]['markdown'] ?? '', 0, 600),
-                ];
-                $analysis = $page['markdown'] === ''
-                    ? ['segments' => [], 'empty' => true]
-                    : $interpreter->interpret($number, $lines, $context);
-                DB::table('book_page_analyses')->insert([
-                    'material_id' => $materialId,
-                    'page_number' => $number,
-                    'revision' => $revision,
-                    'markdown' => $page['markdown'],
-                    'model' => $interpreter->model,
-                    'analysis' => json_encode($analysis + ['header' => $page['header'], 'footer' => $page['footer']], JSON_THROW_ON_ERROR),
-                ]);
+                $i++;
+
+                continue;
             }
-            $resolvedAnalyses[$i] = $analysis;
-            foreach ($analysis['segments'] as $segment) {
-                $segAction = $segment['action'];
-                $segTitle = trim((string) ($segment['title'] ?? ''));
-                if ($segAction === 'chapter' && $segTitle !== '') {
-                    $activeChapterTitle = $segTitle;
-                    $activeSectionTitle = null;
-                } elseif ($segAction === 'section' && $segTitle !== '' && ! $this->isNonIndexCallout($segTitle, 1)) {
-                    $activeSectionTitle = $segTitle;
+
+            if ($deadline !== null && microtime(true) >= $deadline) {
+                return null;
+            }
+
+            // Agrupa hasta PAGE_BATCH_SIZE páginas consecutivas no cacheadas para procesarlas en paralelo
+            $batchIndices = [];
+            $poolItems = [];
+            $emptyAnalyses = [];
+            while ($i < $totalPages && count($batchIndices) < self::PAGE_BATCH_SIZE) {
+                $p = $pages[$i];
+                $pNum = $p['page'];
+                if (isset($cached[$pNum])) {
+                    break;
                 }
+                $batchIndices[] = $i;
+                if ($p['markdown'] === '') {
+                    $emptyAnalyses[$pNum] = ['segments' => [], 'empty' => true];
+                } else {
+                    $poolItems[] = [
+                        'page' => $pNum,
+                        'lines' => preg_split('/\R/u', $p['markdown']),
+                        'context' => [
+                            'chapter' => $activeChapterTitle,
+                            'section' => $activeSectionTitle,
+                            'header' => $p['header'],
+                            'footer' => $p['footer'],
+                            'previous' => mb_substr($pages[$i - 1]['markdown'] ?? '', -600),
+                            'next' => mb_substr($pages[$i + 1]['markdown'] ?? '', 0, 600),
+                        ],
+                    ];
+                }
+                $i++;
+            }
+
+            $batchResults = $poolItems !== [] ? $interpreter->interpretBatch($poolItems) : [];
+            $rowsToInsert = [];
+            foreach ($batchIndices as $idx) {
+                $p = $pages[$idx];
+                $pNum = $p['page'];
+                $analysis = $emptyAnalyses[$pNum] ?? $batchResults[$pNum];
+                $resolvedAnalyses[$idx] = $analysis;
+                $rowsToInsert[] = [
+                    'material_id' => $materialId,
+                    'page_number' => $pNum,
+                    'revision' => $revision,
+                    'markdown' => $p['markdown'],
+                    'model' => $interpreter->model,
+                    'analysis' => json_encode($analysis + ['header' => $p['header'], 'footer' => $p['footer']], JSON_THROW_ON_ERROR),
+                ];
+                foreach ($analysis['segments'] as $segment) {
+                    $segAction = $segment['action'];
+                    $segTitle = trim((string) ($segment['title'] ?? ''));
+                    if ($segAction === 'chapter' && $segTitle !== '') {
+                        $activeChapterTitle = $segTitle;
+                        $activeSectionTitle = null;
+                    } elseif ($segAction === 'section' && $segTitle !== '' && ! $this->isNonIndexCallout($segTitle, 1)) {
+                        $activeSectionTitle = $segTitle;
+                    }
+                }
+            }
+            if ($rowsToInsert !== []) {
+                DB::table('book_page_analyses')->insert($rowsToInsert);
             }
         }
 

@@ -118,6 +118,21 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         return 'Subiendo archivo a MinerU en segundo plano…';
                     }
                     if ($record->parse_job) {
+                        $analyzed = (int) DB::table('book_page_analyses')->where('material_id', $record->id)->count();
+                        if ($analyzed > 0) {
+                            $opts = json_decode((string) $record->parse_options, true) ?: [];
+                            $expected = 0;
+                            foreach (($opts['tasks'] ?? []) as $t) {
+                                if (is_array($t) && preg_match('/^\d+-(\d+)$/', (string) ($t['range'] ?? ''), $rm)) {
+                                    $expected = max($expected, (int) $rm[1]);
+                                }
+                            }
+
+                            return $expected > 0
+                                ? "Indexando {$analyzed} / {$expected} págs.…"
+                                : "Indexando {$analyzed} págs. analizadas…";
+                        }
+
                         return 'Extrayendo e interpretando páginas…';
                     }
                     if ($isDocumentsOnly) {

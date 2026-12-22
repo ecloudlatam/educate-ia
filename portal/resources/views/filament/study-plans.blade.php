@@ -348,51 +348,40 @@
                                 @endif
                             </div>
 
-                            <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:0.5rem;">
-                                <table style="width:100%;border-collapse:collapse;font-size:0.74rem;line-height:1.45;">
-                                    <thead>
-                                        <tr style="background:#0f766e;color:#ffffff;text-align:left;">
-                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Fase</th>
-                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Objetivo</th>
-                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Guion, ejemplo resuelto y actividades</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach ($planJson['phases'] ?? [] as $phase)
-                                            @php
-                                                $devText = $phase['development'] ?? (is_array($phase['activities'] ?? null) ? implode(' ', $phase['activities']) : '');
-                                            @endphp
-                                            <tr style="border-top:1px solid #e2e8f0;vertical-align:top;">
-                                                <td style="padding:0.5rem 0.55rem;font-weight:700;color:#0f766e;white-space:nowrap;">
-                                                    {{ $phase['phase'] ?? '' }}<br>
-                                                    <span style="font-weight:500;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} min</span>
-                                                </td>
-                                                <td style="padding:0.5rem 0.55rem;">{{ $phase['objective'] ?? '' }}</td>
-                                                <td style="padding:0.5rem 0.55rem;">
-                                                    @if (! empty($phase['teacher_script']))
-                                                        <div style="margin-bottom:0.35rem;"><strong>Guion docente:</strong> {{ $phase['teacher_script'] }}</div>
-                                                    @endif
-                                                    @if (! empty($phase['teacher_explanation']))
-                                                        <div style="margin-bottom:0.35rem;"><strong>Explicación:</strong> {{ $phase['teacher_explanation'] }}</div>
-                                                    @endif
-                                                    @if (! empty($phase['worked_example']))
-                                                        <div style="margin-bottom:0.35rem;background:#f0fdfa;border-left:2px solid #0f766e;padding:0.3rem 0.45rem;"><strong>Ejemplo resuelto:</strong> {{ $phase['worked_example'] }}</div>
-                                                    @endif
-                                                    @if ($devText !== '')
-                                                        <div>{{ $devText }}</div>
-                                                    @endif
-                                                    @if (! empty($phase['resources']))
-                                                        @php
-                                                            $resText = is_array($phase['resources']) ? implode(', ', $phase['resources']) : (string) $phase['resources'];
-                                                        @endphp
-                                                        <div style="margin-top:0.3rem;opacity:0.75;"><strong>Recursos:</strong> {{ $resText }}</div>
-                                                    @endif
-                                                </td>
-                                            </tr>
-                                        @endforeach
-                                    </tbody>
-                                </table>
-                            </div>
+                            @foreach ($planJson['phases'] ?? [] as $phase)
+                                @php
+                                    $devText = $phase['development'] ?? (is_array($phase['activities'] ?? null) ? implode(' ', $phase['activities']) : '');
+                                    $resText = ! empty($phase['resources'])
+                                        ? (is_array($phase['resources']) ? implode(', ', $phase['resources']) : (string) $phase['resources'])
+                                        : '';
+                                @endphp
+                                <div class="sp-phase-card">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+                                        <span style="font-weight:700;color:#0f766e;font-size:0.84rem;">{{ $phase['phase'] ?? '' }}</span>
+                                        <span style="font-size:0.72rem;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} min</span>
+                                    </div>
+                                    @if (! empty($phase['objective']))
+                                        <p style="margin:0 0 0.4rem 0;line-height:1.45;"><strong>Objetivo:</strong> {{ $phase['objective'] }}</p>
+                                    @endif
+                                    @if (! empty($phase['teacher_script']))
+                                        <p style="margin:0 0 0.4rem 0;line-height:1.45;"><strong>Guion docente:</strong> {{ $phase['teacher_script'] }}</p>
+                                    @endif
+                                    @if (! empty($phase['teacher_explanation']))
+                                        <p style="margin:0 0 0.4rem 0;line-height:1.45;"><strong>Explicación:</strong> {{ $phase['teacher_explanation'] }}</p>
+                                    @endif
+                                    @if (! empty($phase['worked_example']))
+                                        <div style="margin:0 0 0.45rem 0;background:#f0fdfa;border-left:3px solid #0f766e;padding:0.4rem 0.55rem;line-height:1.45;">
+                                            <strong>Ejemplo resuelto:</strong> {{ $phase['worked_example'] }}
+                                        </div>
+                                    @endif
+                                    @if ($devText !== '')
+                                        <p style="margin:0 0 0.35rem 0;line-height:1.45;"><strong>Actividades:</strong> {{ $devText }}</p>
+                                    @endif
+                                    @if ($resText !== '')
+                                        <p style="margin:0;opacity:0.78;line-height:1.4;"><strong>Recursos:</strong> {{ $resText }}</p>
+                                    @endif
+                                </div>
+                            @endforeach
 
                             @if (! empty($planJson['assessment_strategy']))
                                 <div style="border-radius:0.5rem;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:0.75rem;font-size:0.78rem;">
