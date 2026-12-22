@@ -132,6 +132,19 @@ final class BookReader
                 },
                 $markdown,
             ) ?? $markdown;
+
+            $markdown = preg_replace_callback(
+                '/(<img\b[^>]*\bsrc=)(["\'])([^"\']+)\2/iu',
+                function (array $matches) use ($imageMap): string {
+                    $base = strtolower(basename($matches[3]));
+                    if (! isset($imageMap[$base])) {
+                        return $matches[0];
+                    }
+
+                    return $matches[1].$matches[2].$imageMap[$base].$matches[2];
+                },
+                $markdown,
+            ) ?? $markdown;
         }
 
         $converted = (string) $this->markdownConverter()->convert($markdown)->getContent();

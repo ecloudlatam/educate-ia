@@ -295,4 +295,48 @@ class DocumentIngestionTest extends TestCase
         $this->assertDatabaseHas('book_images', ['material_id' => $materialId, 'filename' => 'c2.png', 'page_number' => 201]);
         $this->assertFalse(Storage::disk('local')->exists($staged['pending_path']));
     }
+
+    public function test_book_indexer_demotes_pedagogical_callouts_and_repeated_rubrics_while_keeping_their_text(): void
+    {
+        $tenant = (int) DB::table('institutions')->insertGetId(['name' => 'Inst']);
+        $user = \App\Models\User::factory()->create(['institution_id' => $tenant, 'role' => 'teacher']);
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $user->id,
+            'kind' => 'questions',
+            'title' => 'Libro Infantil',
+            'body' => '',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Even if the LLM tags pedagogical callouts or repeated rubrics as "section", BookIndexer demotes them to continue.
+        $this->fakePageDecisions([
+            ['chapter', 'Unidad 1'],
+            ['section', 'Párrafo instructivo'],
+            ['section', 'Aprendo'],
+            ['section', 'Competencia socioemocional'],
+            ['section', 'Rótulo editorial repetido'],
+            ['section', 'Rótulo editorial repetido'],
+            ['section', 'Rótulo editorial repetido'],
+        ]);
+
+        $stats = app(\App\Services\BookIndexer::class)->indexPages($materialId, [
+            ['page' => 1, 'markdown' => '# Unidad 1'],
+            ['page' => 2, 'markdown' => '## Párrafo instructivo'],
+            ['page' => 3, 'markdown' => "## Aprendo\nEl párrafo instructivo ofrece instrucciones claras."],
+            ['page' => 4, 'markdown' => "## Competencia socioemocional\nEscuchemos con respeto."],
+            ['page' => 5, 'markdown' => "## Rótulo editorial repetido\nNota 1."],
+            ['page' => 6, 'markdown' => "## Rótulo editorial repetido\nNota 2."],
+            ['page' => 7, 'markdown' => "## Rótulo editorial repetido\nNota 3."],
+        ]);
+
+        $this->assertSame(2, $stats['sections_count']);
+        $titles = DB::table('book_sections')->where('material_id', $materialId)->orderBy('position')->pluck('title')->all();
+        $this->assertSame(['Unidad 1', 'Párrafo instructivo'], $titles);
+
+        $slice = app(\App\Services\BookIndexer::class)->slice($materialId);
+        $this->assertStringContainsString('El párrafo instructivo ofrece instrucciones claras.', $slice['text']);
+        $this->assertStringContainsString('Escuchemos con respeto.', $slice['text']);
+    }
 }

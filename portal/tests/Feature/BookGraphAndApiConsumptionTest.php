@@ -529,11 +529,13 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $zip->addFromString('book_content_list.json', json_encode([
             ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
             ['type' => 'image', 'img_path' => 'images/diagrama_leyenda.png', 'image_caption' => ['Esquema de la leyenda'], 'page_idx' => 0],
-            ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?</td><td></td></tr></table>', 'page_idx' => 0],
+            ['type' => 'table', 'table_body' => '<table><tr><td>¿Qué personajes participan?<img src="images/tabla_icono.png"/></td><td></td></tr></table>', 'page_idx' => 0],
             ['type' => 'text', 'text' => '![Externo](https://evil.example.com/pixel.png) <img src="https://evil.example.com/x.png" onerror="alert(1)">', 'page_idx' => 0],
             ['type' => 'discarded', 'text' => '107', 'page_idx' => 0],
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
         $zip->addFromString('images/diagrama_leyenda.png', $fakePng);
+        $zip->addFromString('images/tabla_icono.png', $fakePng);
+        $zip->addFromString('images/no_referenciada.png', $fakePng);
         $zip->close();
         $zipBytes = (string) file_get_contents($tmpZip);
         @unlink($tmpZip);
@@ -545,19 +547,23 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $result = app(\App\Services\Questionnaire::class)->result('batch-109', $material);
         $this->assertNotNull($result);
         $this->assertSame(1, $result['page_count']);
-        $this->assertSame(1, $result['images_count']);
+        $this->assertSame(2, $result['images_count']);
 
-        $image = DB::table('book_images')->where('material_id', $materialId)->first();
+        $image = DB::table('book_images')->where('material_id', $materialId)->where('filename', 'diagrama_leyenda.png')->first();
+        $tableImage = DB::table('book_images')->where('material_id', $materialId)->where('filename', 'tabla_icono.png')->first();
         $this->assertNotNull($image);
-        $this->assertSame('diagrama_leyenda.png', $image->filename);
+        $this->assertNotNull($tableImage);
+        $this->assertDatabaseMissing('book_images', ['material_id' => $materialId, 'filename' => 'no_referenciada.png']);
 
         $expectedImgUrl = route('library.image', ['image' => $image->id], false);
+        $expectedTableImgUrl = route('library.image', ['image' => $tableImage->id], false);
         $this->actingAs($teacher)->get(route('library.reader', $materialId))->assertOk()
             ->assertSee('Número impreso detectado en el pie · 107')
             ->assertSee('<h2>Escritura creativa</h2>', false)
             ->assertSee('src="'.$expectedImgUrl.'"', false)
+            ->assertSee('src="'.$expectedTableImgUrl.'"', false)
             ->assertSee('loading="lazy"', false)
-            ->assertSee('<div class="table-wrap"><table><tbody><tr><td>¿Qué personajes participan?</td><td></td></tr></tbody></table></div>', false)
+            ->assertSee('<div class="table-wrap"><table><tbody><tr><td>¿Qué personajes participan?<img src="'.$expectedTableImgUrl.'" loading="lazy"></td><td></td></tr></tbody></table></div>', false)
             ->assertDontSee('evil.example.com')
             ->assertDontSee('onerror=');
 

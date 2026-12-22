@@ -18,6 +18,12 @@ class BookSectionInput(BaseModel):
     level: int = 1
 
 
+class BookImageInput(BaseModel):
+    id: int
+    page_number: int = 1
+    caption: str = ""
+
+
 class ChatTurnInput(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str
@@ -41,8 +47,17 @@ class TurnIntentOutput(BaseModel):
         "approve_summary",
         "revise_summary",
         "revise_plan",
+        "generate_document",
         "question",
     ] = Field(description="Intención principal del mensaje del docente.")
+    document_kind: Literal["exam", "worksheet", "study_guide", "study_plan_doc"] | None = Field(
+        default=None,
+        description=(
+            "Tipo de documento imprimible cuando intent=generate_document: "
+            "'exam' (prueba/examen), 'worksheet' (taller/hoja de actividades), "
+            "'study_guide' (guía de estudio) o 'study_plan_doc' (documento formal del plan ERCA)."
+        ),
+    )
     page_start: int | None = Field(
         default=None,
         description="Página inicial solicitada si intent=select_scope (o null si eligió por unidad).",
@@ -115,6 +130,57 @@ class ErcaStudyPlanOutput(BaseModel):
     )
 
 
+class StudyDocumentSection(BaseModel):
+    heading: str = Field(description="Encabezado claro de la sección del documento imprimible.")
+    instructions: str = Field(
+        default="",
+        description="Consigna o indicación breve para el estudiante en esta sección.",
+    )
+    body: str = Field(
+        default="",
+        description="Texto explicativo, lectura o contexto de la sección (si aplica).",
+    )
+    items: list[str] = Field(
+        default_factory=list,
+        description="Preguntas, ejercicios o actividades numerables de esta sección.",
+    )
+    image_ids: list[int] = Field(
+        default_factory=list,
+        description="IDs numéricos exactos de figuras del catálogo disponible que ilustran esta sección (opcional).",
+    )
+    answer_key: list[str] = Field(
+        default_factory=list,
+        description="Respuestas esperadas o criterios de corrección para el docente (opcional).",
+    )
+
+
+class StudyDocumentOutput(BaseModel):
+    document_kind: Literal["exam", "worksheet", "study_guide", "study_plan_doc"] = Field(
+        default="exam",
+        description="Tipo de documento imprimible generado.",
+    )
+    title: str = Field(description="Título formal del documento listo para imprimir.")
+    subtitle: str = Field(default="", description="Subtítulo breve o tema específico.")
+    subject_area: str = Field(description="Asignatura y núcleo temático.")
+    estimated_duration: str = Field(default="45 minutos", description="Tiempo estimado de aplicación.")
+    general_instructions: str = Field(
+        description="Indicaciones generales claras para el estudiante al inicio de la hoja."
+    )
+    sections: list[StudyDocumentSection] = Field(
+        description="Secciones ordenadas del documento imprimible con actividades, preguntas o contenidos."
+    )
+    teacher_notes: str = Field(
+        default="",
+        description="Criterios breves de evaluación o recomendaciones de aplicación para el docente.",
+    )
+    assistant_message: str = Field(
+        description=(
+            "Mensaje breve en español confirmando que el documento quedó listo para descargar en PDF o Word "
+            "y ofreciendo ajustarlo si el docente lo requiere."
+        )
+    )
+
+
 class StudyPlanOverviewRequest(BaseModel):
     material_id: int
     book_title: str
@@ -140,6 +206,7 @@ class StudyPlanTurnRequest(BaseModel):
     scope_summary: str = ""
     slice_excerpt: str = ""
     current_plan: dict[str, Any] | None = None
+    available_images: list[BookImageInput] = Field(default_factory=list)
     history: list[ChatTurnInput] = Field(default_factory=list)
     user_message: str
     resolved_scope: bool = False
@@ -163,6 +230,7 @@ class StudyPlanGraphState(TypedDict, total=False):
     scope_summary: str
     slice_excerpt: str
     current_plan: dict[str, Any] | None
+    available_images: list[dict[str, Any]]
     history: list[dict[str, str]]
     user_message: str
     resolved_scope: bool
@@ -170,11 +238,14 @@ class StudyPlanGraphState(TypedDict, total=False):
     thread_id: str | None
     langsmith_run_id: str | None
     intent: str | None
+    document_kind: str | None
     feedback: str
     action: Literal["reply", "fetch_scope"]
     assistant_message: str
     plan_json: dict[str, Any] | None
     plan_updated: bool
+    generated_document: dict[str, Any] | None
+    document_updated: bool
     traces: Annotated[list[dict[str, Any]], operator.add]
     consumption_logs: Annotated[list[dict[str, Any]], operator.add]
     total_tokens: int

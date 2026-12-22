@@ -16,6 +16,7 @@ from app.graphs.study_plan.nodes import (
     answer_conversation,
     classify_turn,
     generate_book_overview,
+    generate_document,
     generate_erca_plan,
     request_scope_chunks,
     revise_erca_plan,
@@ -34,6 +35,7 @@ def build_study_plan_graph(checkpointer: Any | None = None):
     builder.add_node("summarize_slice", summarize_slice)
     builder.add_node("generate_erca_plan", generate_erca_plan)
     builder.add_node("revise_erca_plan", revise_erca_plan)
+    builder.add_node("generate_document", generate_document)
     builder.add_node("answer_conversation", answer_conversation)
 
     builder.add_conditional_edges(
@@ -53,6 +55,7 @@ def build_study_plan_graph(checkpointer: Any | None = None):
             "summarize_slice": "summarize_slice",
             "generate_erca_plan": "generate_erca_plan",
             "revise_erca_plan": "revise_erca_plan",
+            "generate_document": "generate_document",
             "answer_conversation": "answer_conversation",
         },
     )
@@ -62,6 +65,7 @@ def build_study_plan_graph(checkpointer: Any | None = None):
     builder.add_edge("summarize_slice", END)
     builder.add_edge("generate_erca_plan", END)
     builder.add_edge("revise_erca_plan", END)
+    builder.add_edge("generate_document", END)
     builder.add_edge("answer_conversation", END)
 
     return builder.compile(checkpointer=checkpointer)

@@ -104,6 +104,34 @@ class StudyPlanFlowTest extends TestCase
                     'assistant_message' => 'Plan ERCA v1 generado. ¿Deseas refutar o ajustar alguna fase?',
                     'consumption_logs' => [],
                     'total_tokens' => 250,
+                ], 200)
+                ->push([
+                    'thread_id' => 'study-plan-test-thread',
+                    'action' => 'reply',
+                    'intent' => 'generate_document',
+                    'stage' => 'plan_generated',
+                    'plan_updated' => false,
+                    'document_updated' => true,
+                    'generated_document' => [
+                        'document_kind' => 'exam',
+                        'title' => 'Evaluación: La Célula',
+                        'subtitle' => 'Unidad 1 · Biología',
+                        'subject_area' => 'Biología',
+                        'estimated_duration' => '40 minutos',
+                        'general_instructions' => 'Lee con atención cada pregunta.',
+                        'sections' => [[
+                            'heading' => 'Parte I · Preguntas',
+                            'instructions' => 'Responde brevemente.',
+                            'body' => 'Conceptos fundamentales de la célula.',
+                            'items' => ['1. ¿Qué orgánulo produce ATP?'],
+                            'image_ids' => [],
+                            'answer_key' => ['1. La mitocondria.'],
+                        ]],
+                        'teacher_notes' => 'Valor: 10 puntos.',
+                    ],
+                    'assistant_message' => 'DOCUMENTO GENERADO (Evaluación imprimible): Evaluación: La Célula',
+                    'consumption_logs' => [],
+                    'total_tokens' => 190,
                 ], 200),
         ]);
 
@@ -137,5 +165,44 @@ class StudyPlanFlowTest extends TestCase
         $this->assertEquals('plan_generated', $plan->stage);
         $this->assertEquals(1, $plan->version);
         $this->assertCount(4, $plan->plan_json['phases']);
+
+        $component
+            ->set('chatInput', 'Genera un examen PDF para los estudiantes')
+            ->call('sendChatMessage');
+
+        $docMessage = $plan->messages()->reorder('id', 'desc')->firstOrFail();
+        $this->assertTrue((bool) ($docMessage->meta['document_updated'] ?? false));
+        $this->assertSame('Evaluación: La Célula', $docMessage->meta['document']['title'] ?? null);
+
+        $this->get(route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMessage->id]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+
+        $this->get(route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMessage->id, 'answers' => 1]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
+
+        $docxResp = $this->get(route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMessage->id]))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        $this->assertStringStartsWith('PK', $docxResp->getContent());
+
+        // Another institution's user must not download this study plan's document
+        $otherInst = Institution::create(['name' => 'Otro Colegio']);
+        $outsider = new User;
+        $outsider->forceFill([
+            'name' => 'Externo',
+            'email' => 'externo-doc@example.com',
+            'password' => 'EducaIA2026!',
+            'role' => 'representative',
+            'institution_id' => $otherInst->id,
+            'pending_activation' => false,
+        ])->save();
+        $outsider->assignRole('representative');
+        ModulePermissions::syncForAcademic($outsider, ModulePermissions::all());
+
+        $this->actingAs($outsider)
+            ->get(route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMessage->id]))
+            ->assertNotFound();
     }
 }

@@ -482,4 +482,83 @@ class TeacherController extends Controller
             'Cache-Control' => 'no-store',
         ]);
     }
+
+    public function studyPlanDocumentPdf(
+        Request $request,
+        int $plan,
+        int $message,
+        \App\Services\StudyPlanDocumentExporter $exporter,
+    ): Response {
+        [$studyPlan, $document, $institutionName] = $this->resolveStudyPlanDocument($request, $plan, $message);
+        $includeAnswers = $request->boolean('answers');
+
+        $binary = $exporter->renderPdf($document, [
+            'institution' => $institutionName,
+            'author' => (string) $request->user()->name,
+            'material_id' => (int) $studyPlan->material_id,
+            'include_answers' => $includeAnswers,
+        ]);
+
+        $slug = Str::slug((string) ($document['title'] ?? $studyPlan->title)) ?: 'documento-estudio';
+        $suffix = $includeAnswers ? 'clave-docente' : 'estudiante';
+
+        return response($binary, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$slug.'-'.$suffix.'.pdf"',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function studyPlanDocumentDocx(
+        Request $request,
+        int $plan,
+        int $message,
+        \App\Services\StudyPlanDocumentExporter $exporter,
+    ): Response {
+        [$studyPlan, $document, $institutionName] = $this->resolveStudyPlanDocument($request, $plan, $message);
+        $includeAnswers = $request->boolean('answers');
+
+        $binary = $exporter->renderDocx($document, [
+            'institution' => $institutionName,
+            'author' => (string) $request->user()->name,
+            'material_id' => (int) $studyPlan->material_id,
+            'include_answers' => $includeAnswers,
+        ]);
+
+        $slug = Str::slug((string) ($document['title'] ?? $studyPlan->title)) ?: 'documento-estudio';
+        $suffix = $includeAnswers ? 'clave-docente' : 'estudiante';
+
+        return response($binary, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Content-Disposition' => 'attachment; filename="'.$slug.'-'.$suffix.'.docx"',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    /**
+     * @return array{0: \App\Models\StudyPlan, 1: array<string, mixed>, 2: string}
+     */
+    private function resolveStudyPlanDocument(Request $request, int $planId, int $messageId): array
+    {
+        $tenant = $this->tenant($request);
+        $user = $request->user();
+
+        $studyPlan = \App\Models\StudyPlan::query()
+            ->where('id', $planId)
+            ->where('institution_id', $tenant)
+            ->when($user->role === 'teacher', fn ($q) => $q->where('user_id', $user->id))
+            ->first();
+        abort_unless($studyPlan, 404);
+
+        $msg = \App\Models\StudyPlanMessage::query()
+            ->where('id', $messageId)
+            ->where('study_plan_id', $studyPlan->id)
+            ->first();
+        $document = is_array($msg?->meta['document'] ?? null) ? $msg->meta['document'] : null;
+        abort_unless($document !== null, 404);
+
+        $institutionName = (string) (DB::table('institutions')->where('id', $tenant)->value('name') ?: 'Educa IA');
+
+        return [$studyPlan, $document, $institutionName];
+    }
 }

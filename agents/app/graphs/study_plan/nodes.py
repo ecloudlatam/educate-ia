@@ -12,12 +12,14 @@ from app.domain.study_plan import (
     BookOverviewOutput,
     ErcaStudyPlanOutput,
     ScopeSummaryOutput,
+    StudyDocumentOutput,
     StudyPlanGraphState,
     TurnIntentOutput,
 )
 from app.graphs.questions.sanitizer import clean_and_sample_excerpt
 from app.graphs.study_plan.prompts import (
     BOOK_OVERVIEW_SYSTEM_PROMPT,
+    DOCUMENT_GENERATOR_SYSTEM_PROMPT,
     ERCA_PLANNER_SYSTEM_PROMPT,
     INTENT_ROUTER_SYSTEM_PROMPT,
     SCOPE_SUMMARY_SYSTEM_PROMPT,
@@ -199,11 +201,16 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
         intent = "question"
     if intent == "revise_plan" and not state.get("current_plan"):
         intent = "approve_summary" if state.get("scope_summary") else "question"
+    if intent == "generate_document" and not (
+        state.get("current_plan") or state.get("scope_summary") or state.get("slice_excerpt")
+    ):
+        intent = "question"
     if intent == "select_scope" and page_start is None and not filtered_sections:
         intent = "question"
 
     updates: dict[str, Any] = {
         "intent": intent,
+        "document_kind": parsed.document_kind,
         "feedback": parsed.feedback or user_message,
         "assistant_message": parsed.reply,
         "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
@@ -259,6 +266,8 @@ def route_after_classify(state: StudyPlanGraphState) -> str:
         return "generate_erca_plan"
     if intent == "revise_plan":
         return "revise_erca_plan"
+    if intent == "generate_document":
+        return "generate_document"
     return "answer_conversation"
 
 
@@ -509,6 +518,129 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
                 duration_ms=duration_ms,
                 status="succeeded",
                 response_payload={"title": parsed.title},
+            )
+        ],
+    }
+
+
+def _format_images_catalog(images: list[dict[str, Any]]) -> str:
+    if not images:
+        return "(sin figuras disponibles en este tramo)"
+    lines = []
+    for img in images[:24]:
+        lines.append(
+            f"- [IMG {img.get('id')}] Pág. {img.get('page_number', '?')}: {img.get('caption') or 'Figura del libro'}"
+        )
+    return "\n".join(lines)
+
+
+def _format_document_for_chat(doc_dict: dict[str, Any], closing_note: str = "") -> str:
+    kind_labels = {
+        "exam": "Evaluación imprimible",
+        "worksheet": "Taller / Hoja de actividades",
+        "study_guide": "Guía de estudio",
+        "study_plan_doc": "Documento de planificación ERCA",
+    }
+    kind_label = kind_labels.get(str(doc_dict.get("document_kind") or "exam"), "Documento pedagógico")
+    title = str(doc_dict.get("title") or kind_label).strip()
+    duration = str(doc_dict.get("estimated_duration") or "").strip()
+    sections = doc_dict.get("sections") or []
+    total_items = sum(len(s.get("items") or []) for s in sections if isinstance(s, dict))
+
+    lines = [f"DOCUMENTO GENERADO ({kind_label}): {title}"]
+    meta = [p for p in [str(doc_dict.get("subject_area") or "").strip(), duration] if p]
+    if meta:
+        lines.append(" | ".join(meta))
+    lines.append(
+        f"Incluye {len(sections)} secciones"
+        + (f" y {total_items} actividades/preguntas." if total_items > 0 else ".")
+    )
+    if closing_note.strip():
+        lines.append(closing_note.strip())
+    return "\n\n".join(lines)
+
+
+async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
+    """Nodo dedicado: compila un documento imprimible estructurado (examen, taller o guía) para exportar a PDF/DOCX."""
+    model_name = state.get("model_name") or get_default_gemini_model()
+    excerpt, _ = clean_and_sample_excerpt(state.get("slice_excerpt") or "", 28000)
+    run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
+    available_images = state.get("available_images") or []
+    valid_image_ids = {int(img["id"]) for img in available_images if "id" in img}
+    requested_kind = state.get("document_kind") or "exam"
+
+    user_prompt = (
+        f'Asignatura / libro: "{state.get("book_title")}".\n'
+        f"Tipo de documento solicitado: {requested_kind}.\n"
+        f"SOLICITUD DEL DOCENTE:\n{state.get('feedback') or state.get('user_message')}\n\n"
+        + (
+            f"PLAN ERCA ACTUAL (JSON):\n{json.dumps(state.get('current_plan'), ensure_ascii=False)}\n\n"
+            if state.get("current_plan")
+            else ""
+        )
+        + (
+            f"RESUMEN DEL TRAMO:\n{state.get('scope_summary')}\n\n"
+            if state.get("scope_summary")
+            else ""
+        )
+        + f"FIGURAS DISPONIBLES DEL LIBRO (usa solo IDs válidos si aportan a una pregunta/sección):\n{_format_images_catalog(available_images)}\n\n"
+        + f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
+        "Genera el documento estructurado listo para exportar a PDF y Word para entregar a los estudiantes, "
+        "incluyendo consignas claras, ítems o actividades concretas y clave de respuestas para el docente."
+    )
+
+    started = time.perf_counter()
+    llm = llm_infra.build_llm(model_name)
+    structured = llm.with_structured_output(StudyDocumentOutput, include_raw=True)
+    result = await structured.ainvoke(
+        [SystemMessage(content=DOCUMENT_GENERATOR_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
+    )
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    parsed: StudyDocumentOutput = result["parsed"]
+    prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(result.get("raw"))
+
+    doc_dict = parsed.model_dump(exclude={"assistant_message"})
+    for sec in doc_dict.get("sections") or []:
+        if isinstance(sec, dict):
+            sec["image_ids"] = [int(i) for i in (sec.get("image_ids") or []) if int(i) in valid_image_ids][:4]
+
+    chat_summary = _format_document_for_chat(doc_dict, parsed.assistant_message)
+
+    return {
+        "stage": state.get("stage") or "plan_generated",
+        "action": "reply",
+        "generated_document": doc_dict,
+        "document_updated": True,
+        "plan_updated": False,
+        "assistant_message": chat_summary,
+        "total_tokens": int(state.get("total_tokens") or 0) + total_tok,
+        "traces": [
+            {
+                "node": "generate_document",
+                "label": "Generador de Documentos Imprimibles",
+                "status": "succeeded",
+                "document_kind": doc_dict.get("document_kind"),
+                "sections": len(doc_dict.get("sections") or []),
+                "tokens": total_tok,
+                "langsmith_run_id": run_id,
+            }
+        ],
+        "consumption_logs": [
+            _log_entry(
+                model_name=model_name,
+                extracted_type="LangGraph · Plan Estudio (Documento Imprimible)",
+                node="generate_document",
+                run_id=run_id,
+                prompt_tok=prompt_tok,
+                comp_tok=comp_tok,
+                total_tok=total_tok,
+                duration_ms=duration_ms,
+                status="succeeded",
+                response_payload={
+                    "title": parsed.title,
+                    "document_kind": parsed.document_kind,
+                    "sections": len(parsed.sections),
+                },
             )
         ],
     }

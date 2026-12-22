@@ -3,12 +3,56 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class BookIndexer
 {
     private const CHUNK_TARGET_CHARS = 2400;
 
     private const CHUNK_OVERLAP_CHARS = 240;
+
+    /**
+     * Rótulos pedagógicos o pasos de taller repetitivos en libros escolares que no deben abrir sección propia en el índice.
+     */
+    private const NON_INDEX_CALLOUTS = [
+        'aprendo',
+        'aprendemos',
+        'recuerda',
+        'recuerdo',
+        'piensa',
+        'explora',
+        'exploro',
+        'reflexiona',
+        'reflexiono',
+        'aplicacion',
+        'planificar',
+        'redactar',
+        'revisar',
+        'publicar',
+        'antes de la lectura',
+        'durante la lectura',
+        'despues de la lectura',
+        'prelectura',
+        'poslectura',
+        'trabaja en equipo',
+        'trabajo en equipo',
+        'trabajo colaborativo',
+        'uso de recursos',
+        'mi experiencia',
+        'saberes previos',
+        'desequilibrio cognitivo',
+        'interdisciplinariedad',
+        'conectores',
+        'glosario',
+        'vocabulario',
+        'que es',
+        'escoge el tema',
+        'determina el proposito de la escritura',
+        'organiza las ideas',
+        'escoge las palabras para decirlo',
+        'soy capaz',
+        'caja repetida',
+    ];
 
     public function indexPages(int $materialId, array $pages, ?float $deadline = null, ?callable $onReady = null): ?array
     {
@@ -35,8 +79,8 @@ class BookIndexer
         $revision = hash('sha256', json_encode(['semantic-v1', $interpreter->model, $pages], JSON_THROW_ON_ERROR));
         $cached = DB::table('book_page_analyses')->where('material_id', $materialId)
             ->where('revision', $revision)->pluck('analysis', 'page_number');
-        $detected = $parts = [];
-        $chapter = $sub = null;
+        $resolvedAnalyses = [];
+        $activeChapterTitle = $activeSectionTitle = null;
 
         foreach ($pages as $i => $page) {
             $number = $page['page'];
@@ -48,8 +92,8 @@ class BookIndexer
                     return null;
                 }
                 $context = [
-                    'chapter' => $detected[$chapter]['title'] ?? null,
-                    'section' => $detected[$sub]['title'] ?? null,
+                    'chapter' => $activeChapterTitle,
+                    'section' => $activeSectionTitle,
                     'header' => $page['header'],
                     'footer' => $page['footer'],
                     'previous' => mb_substr($pages[$i - 1]['markdown'] ?? '', -600),
@@ -67,6 +111,40 @@ class BookIndexer
                     'analysis' => json_encode($analysis + ['header' => $page['header'], 'footer' => $page['footer']], JSON_THROW_ON_ERROR),
                 ]);
             }
+            $resolvedAnalyses[$i] = $analysis;
+            foreach ($analysis['segments'] as $segment) {
+                $segAction = $segment['action'];
+                $segTitle = trim((string) ($segment['title'] ?? ''));
+                if ($segAction === 'chapter' && $segTitle !== '') {
+                    $activeChapterTitle = $segTitle;
+                    $activeSectionTitle = null;
+                } elseif ($segAction === 'section' && $segTitle !== '' && ! $this->isNonIndexCallout($segTitle, 1)) {
+                    $activeSectionTitle = $segTitle;
+                }
+            }
+        }
+
+        $sectionPageSets = [];
+        foreach ($pages as $i => $page) {
+            $number = $page['page'];
+            foreach ($resolvedAnalyses[$i]['segments'] as $segment) {
+                if ($segment['action'] !== 'section') {
+                    continue;
+                }
+                $norm = $this->normalizeSectionKey((string) ($segment['title'] ?? ''));
+                if ($norm !== '') {
+                    $sectionPageSets[$norm][$number] = true;
+                }
+            }
+        }
+
+        $detected = $parts = [];
+        $chapter = $sub = null;
+
+        foreach ($pages as $i => $page) {
+            $number = $page['page'];
+            $lines = preg_split('/\R/u', $page['markdown']);
+            $analysis = $resolvedAnalyses[$i];
             foreach ($analysis['segments'] as $j => $segment) {
                 $action = $segment['action'];
                 if ($action === 'skip') {
@@ -74,13 +152,21 @@ class BookIndexer
                 }
                 $end = $analysis['segments'][$j + 1]['start'] ?? count($lines) + 1;
                 $text = trim(implode("\n", array_slice($lines, $segment['start'] - 1, $end - $segment['start'])));
+                $rawTitle = trim((string) ($segment['title'] ?? ''));
+                if ($action === 'section') {
+                    $norm = $this->normalizeSectionKey($rawTitle);
+                    $pageCount = $norm !== '' ? count($sectionPageSets[$norm] ?? []) : 0;
+                    if ($this->isNonIndexCallout($rawTitle, $pageCount)) {
+                        $action = 'continue';
+                    }
+                }
                 if ($action === 'chapter' || $action === 'section') {
                     if ($action === 'chapter' && $chapter !== null) {
                         $detected[$chapter]['page_end'] = max($detected[$chapter]['page_end'], $number - 1);
                     }
                     $detected[] = [
                         'level' => $action === 'chapter' ? 1 : 2,
-                        'title' => trim($segment['title']),
+                        'title' => $rawTitle,
                         'page_start' => $number,
                         'page_end' => $number,
                         'char_count' => 0,
@@ -389,6 +475,31 @@ class BookIndexer
     public function hasAnalysis(int $materialId): bool
     {
         return DB::table('book_page_analyses')->where('material_id', $materialId)->where('active', true)->exists();
+    }
+
+    private function normalizeSectionKey(string $title): string
+    {
+        $ascii = Str::lower(Str::ascii($title));
+        $clean = preg_replace('/[^a-z0-9\s]+/', ' ', $ascii) ?? $ascii;
+        $clean = preg_replace('/\s+/', ' ', trim($clean)) ?? trim($clean);
+
+        return $clean;
+    }
+
+    private function isNonIndexCallout(string $title, int $distinctPages): bool
+    {
+        $norm = $this->normalizeSectionKey($title);
+        if ($norm === '') {
+            return true;
+        }
+        if ($distinctPages >= 3) {
+            return true;
+        }
+        if (str_starts_with($norm, 'competencia ')) {
+            return true;
+        }
+
+        return in_array($norm, self::NON_INDEX_CALLOUTS, true);
     }
 
     private function stripLeadingOverlap(string $previous, string $current): string

@@ -24,6 +24,8 @@ class DocumentIngestion
 
     public const MAX_PAGES_PER_TASK = 200;
 
+    public const MAX_IMAGES_PER_BOOK = 2000;
+
     public function __construct(
         private MineruConnector $mineru,
         private BookIndexer $indexer,
@@ -521,10 +523,11 @@ class DocumentIngestion
             }
 
             $materialId = (int) $material->id;
+            $referencedImages = $this->extractReferencedImages($validPages);
             $savedImagesCount = 0;
-            $onReady = function () use ($extractImages, $materialId, $zipBundles, &$savedImagesCount): void {
+            $onReady = function () use ($extractImages, $materialId, $zipBundles, $referencedImages, &$savedImagesCount): void {
                 if ($extractImages && $zipBundles !== []) {
-                    $savedImagesCount = $this->storeZipBundlesImages($materialId, $zipBundles);
+                    $savedImagesCount = $this->storeZipBundlesImages($materialId, $zipBundles, $referencedImages);
                 }
             };
 
@@ -651,11 +654,7 @@ class DocumentIngestion
 
             $line = match ($type) {
                 'image' => $this->formatImageBlock($b, $p, $meta),
-                'table' => trim(implode("\n\n", array_filter([
-                    $this->joinText($b['table_caption'] ?? null),
-                    trim((string) ($b['table_body'] ?? $b['text'] ?? '')),
-                    $this->joinText($b['table_footnote'] ?? null),
-                ]))),
+                'table' => $this->formatTableBlock($b, $p, $meta),
                 default => $this->formatTextBlock($b),
             };
             if ($line !== '') {
@@ -696,6 +695,54 @@ class DocumentIngestion
 
     /**
      * @param  array<string, mixed>  $block
+     * @param  array<string, array{page: int, caption: string}>  $meta
+     */
+    private function formatTableBlock(array $block, int $page, array &$meta): string
+    {
+        $body = trim((string) ($block['table_body'] ?? $block['text'] ?? ''));
+        if ($body !== '' && preg_match_all('/<img\b[^>]*\bsrc=["\']([^"\']+)["\']/iu', $body, $matches)) {
+            foreach ($matches[1] as $src) {
+                $base = basename(trim($src));
+                if ($base !== '' && ! isset($meta[$base])) {
+                    $meta[$base] = ['page' => $page, 'caption' => "Figura página {$page}"];
+                }
+            }
+        }
+
+        return trim(implode("\n\n", array_filter([
+            $this->joinText($block['table_caption'] ?? null),
+            $body,
+            $this->joinText($block['table_footnote'] ?? null),
+        ])));
+    }
+
+    /**
+     * @param  list<array{page: int, markdown: string, header: string, footer: string}>  $pages
+     * @return array<string, true>
+     */
+    private function extractReferencedImages(array $pages): array
+    {
+        $refs = [];
+        foreach ($pages as $page) {
+            $md = (string) ($page['markdown'] ?? '');
+            if ($md === '') {
+                continue;
+            }
+            if (preg_match_all('/(?:!\[[^\]]*\]\(|<img\b[^>]*\bsrc=["\'])([^)"\'\s]+)/iu', $md, $matches)) {
+                foreach ($matches[1] as $src) {
+                    $base = strtolower(basename(trim($src)));
+                    if ($base !== '') {
+                        $refs[$base] = true;
+                    }
+                }
+            }
+        }
+
+        return $refs;
+    }
+
+    /**
+     * @param  array<string, mixed>  $block
      */
     private function formatTextBlock(array $block): string
     {
@@ -717,11 +764,13 @@ class DocumentIngestion
 
     /**
      * @param  list<array{path: string, images: array<string, string>, meta: array<string, array{page: int, caption: string}>}>  $bundles
+     * @param  array<string, true>  $referencedImages
      */
-    private function storeZipBundlesImages(int $materialId, array $bundles): int
+    private function storeZipBundlesImages(int $materialId, array $bundles, array $referencedImages = []): int
     {
         DB::table('book_images')->where('material_id', $materialId)->delete();
         $saved = $idx = 0;
+        $seen = [];
 
         foreach ($bundles as $bundle) {
             $zip = new \ZipArchive();
@@ -729,15 +778,26 @@ class DocumentIngestion
                 continue;
             }
             try {
-                foreach ($bundle['images'] as $base => $entryName) {
-                    if ($saved >= 500) {
+                $meta = $bundle['meta'];
+                $entries = $bundle['images'];
+                uksort($entries, fn (string $a, string $b): int => ($meta[$a]['page'] ?? PHP_INT_MAX) <=> ($meta[$b]['page'] ?? PHP_INT_MAX));
+
+                foreach ($entries as $base => $entryName) {
+                    if ($saved >= self::MAX_IMAGES_PER_BOOK) {
                         break 2;
+                    }
+                    $lowerBase = strtolower($base);
+                    if (isset($seen[$lowerBase])) {
+                        continue;
+                    }
+                    if ($referencedImages !== [] && ! isset($referencedImages[$lowerBase])) {
+                        continue;
                     }
                     $bytes = $zip->getFromName($entryName);
                     if (! is_string($bytes) || $bytes === '' || strlen($bytes) > 15_000_000) {
                         continue;
                     }
-                    $meta = $bundle['meta'];
+                    $seen[$lowerBase] = true;
                     $page = $meta[$base]['page'] ?? 1;
                     $caption = $meta[$base]['caption'] ?? "Figura página {$page}";
                     $ext = strtolower(pathinfo($base, PATHINFO_EXTENSION));

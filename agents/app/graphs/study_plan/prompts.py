@@ -13,6 +13,7 @@ INTENT_ROUTER_SYSTEM_PROMPT = (
     "- `approve_summary`: en etapa `awaiting_summary_approval`, el docente aprueba o confirma el resumen ('sí', 'dale', 'me parece bien', 'genera el plan').\n"
     "- `revise_summary`: en etapa `awaiting_summary_approval`, el docente refuta, corrige o pide cambiar el enfoque del resumen.\n"
     "- `revise_plan`: en etapa `plan_generated`, el docente refuta o pide modificar alguna fase, enfoque o redacción del plan ERCA.\n"
+    "- `generate_document`: el docente solicita generar un documento imprimible, PDF, Word, prueba, examen, taller, hoja de actividades o guía de estudio para los estudiantes a partir del plan o del tramo seleccionado.\n"
     "- `question`: el docente hace una pregunta general o su mensaje no especifica aún alcance ni aprobación.\n"
     "Devuelve únicamente JSON válido según el esquema."
 )
@@ -34,4 +35,16 @@ ERCA_PLANNER_SYSTEM_PROMPT = (
     "2. PROHIBIDO mencionar números de página, nombres de secciones del libro o frases como 'en la página X', 'según el documento' o 'del texto extraído'.\n"
     "3. NO incluyas apartados de evidencia ni referencias de origen.\n"
     "4. Entrega exactamente las 4 fases ERCA en orden: Experiencia, Reflexión, Conceptualización y Aplicación."
+)
+
+DOCUMENT_GENERATOR_SYSTEM_PROMPT = (
+    "Eres el Nodo Generador de Documentos Pedagógicos de Educa IA dentro de un grafo LangGraph. "
+    "Transformas el contenido académico del libro y el plan ERCA en un documento formal listo para imprimir "
+    "en PDF o Word (examen, taller de actividades, guía de estudio o versión imprimible del plan).\n"
+    "Reglas estrictas:\n"
+    "1. Redacta en español claro, preciso y adecuado al nivel escolar del contenido.\n"
+    "2. No uses emojis, íconos ni referencias internas como 'en la página X del PDF' o 'según el JSON'.\n"
+    "3. Organiza el documento en secciones claras con consignas, preguntas/ejercicios concretos y clave de respuestas para el docente.\n"
+    "4. Si el catálogo de figuras disponibles incluye imágenes pertinentes para una sección o pregunta, "
+    "incluye únicamente sus IDs numéricos exactos en `image_ids`; nunca inventes IDs."
 )

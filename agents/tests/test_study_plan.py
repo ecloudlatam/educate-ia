@@ -3,11 +3,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.api import study_plan as study_plan_api
 from app.domain.study_plan import (
+    BookImageInput,
     BookOverviewOutput,
     BookSectionInput,
     ErcaPhase,
     ErcaStudyPlanOutput,
     ScopeSummaryOutput,
+    StudyDocumentOutput,
+    StudyDocumentSection,
     StudyPlanOverviewRequest,
     StudyPlanTurnRequest,
     TurnIntentOutput,
@@ -25,6 +28,7 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
             "summarize_slice",
             "generate_erca_plan",
             "revise_erca_plan",
+            "generate_document",
             "answer_conversation",
         }
         self.assertTrue(expected.issubset(set(drawable.nodes.keys())))
@@ -55,6 +59,12 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                         )
                     elif "sí, genera el plan" in prompt_lower:
                         parsed = TurnIntentOutput(intent="approve_summary")
+                    elif "genera una prueba pdf" in prompt_lower:
+                        parsed = TurnIntentOutput(
+                            intent="generate_document",
+                            document_kind="exam",
+                            feedback="Genera una prueba corta imprimible sobre el ciclo del agua.",
+                        )
                     else:
                         parsed = TurnIntentOutput(
                             intent="revise_plan",
@@ -112,6 +122,33 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                         ],
                         assessment_strategy="Se evaluará la participación reflexiva y la coherencia de la explicación escrita final.",
                         assistant_message="Indícame si deseas ajustar alguna fase de la planificación.",
+                    )
+                elif schema_cls is StudyDocumentOutput:
+                    parsed = StudyDocumentOutput(
+                        document_kind="exam",
+                        title="Evaluación escrita: El Ciclo del Agua",
+                        subtitle="Unidad 1 · Ciencias Naturales",
+                        subject_area="Ciencias Naturales",
+                        estimated_duration="40 minutos",
+                        general_instructions="Lee cada consigna con atención y responde con claridad.",
+                        sections=[
+                            StudyDocumentSection(
+                                heading="Parte I · Comprensión conceptual",
+                                instructions="Responde con base en el diagrama.",
+                                body="Observa las transformaciones del agua en la naturaleza.",
+                                items=[
+                                    "1. Explica con tus palabras qué ocurre durante la condensación.",
+                                    "2. Menciona dos factores que aceleran la evaporación.",
+                                ],
+                                image_ids=[42, 9999],
+                                answer_key=[
+                                    "1. El vapor de agua se enfría y pasa a estado líquido.",
+                                    "2. Temperatura y viento.",
+                                ],
+                            )
+                        ],
+                        teacher_notes="Cada pregunta vale 5 puntos.",
+                        assistant_message="Tu prueba imprimible quedó lista para descargar en PDF o Word.",
                     )
                 else:
                     raise AssertionError(f"Schema inesperado: {schema_cls}")
@@ -240,3 +277,27 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(t4["plan_updated"])
         self.assertIn("experimento grupal", t4["plan_json"]["phases"][0]["development"])
+
+        # 7. User requests a printable exam document -> dedicated generate_document node runs and filters image IDs
+        t5 = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="plan_generated",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                scope_summary=t2["scope_summary"],
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                current_plan=t4["plan_json"],
+                available_images=[BookImageInput(id=42, page_number=10, caption="Diagrama del ciclo del agua")],
+                user_message="Genera una prueba PDF para los estudiantes.",
+                thread_id=thread_id,
+            )
+        )
+        self.assertTrue(t5["document_updated"])
+        self.assertFalse(t5["plan_updated"])
+        self.assertEqual(t5["generated_document"]["document_kind"], "exam")
+        self.assertEqual(t5["generated_document"]["sections"][0]["image_ids"], [42])
+        self.assertIn("DOCUMENTO GENERADO", t5["assistant_message"])

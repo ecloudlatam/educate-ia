@@ -133,6 +133,7 @@ class StudyPlanService
         $sections = $this->loadSections((int) $plan->material_id);
         $pageCount = max(1, (int) ($source->page_count ?? 1));
         $sliceExcerpt = $this->resolveCurrentSliceText($plan);
+        $availableImages = $this->loadAvailableImages($plan);
 
         $basePayload = [
             'material_id' => (int) $plan->material_id,
@@ -148,6 +149,7 @@ class StudyPlanService
             'scope_summary' => (string) ($plan->scope_summary ?? ''),
             'slice_excerpt' => $sliceExcerpt,
             'current_plan' => $plan->plan_json,
+            'available_images' => $availableImages,
             'history' => $history,
             'user_message' => $cleanMessage,
             'resolved_scope' => false,
@@ -210,6 +212,8 @@ class StudyPlanService
 
         $planUpdated = (bool) ($response['plan_updated'] ?? false);
         $newPlanJson = $response['plan_json'] ?? null;
+        $documentUpdated = (bool) ($response['document_updated'] ?? false);
+        $generatedDocument = is_array($response['generated_document'] ?? null) ? $response['generated_document'] : null;
 
         DB::transaction(function () use (
             $plan,
@@ -219,6 +223,8 @@ class StudyPlanService
             $resolvedSectionIds,
             $planUpdated,
             $newPlanJson,
+            $documentUpdated,
+            $generatedDocument,
             $turnTokens
         ): void {
             $updates = [
@@ -237,18 +243,24 @@ class StudyPlanService
 
             $plan->forceFill($updates)->save();
 
+            $meta = [
+                'stage' => $plan->stage,
+                'intent' => $response['intent'] ?? null,
+                'plan_updated' => $planUpdated,
+                'document_updated' => $documentUpdated,
+                'version' => $plan->version,
+                'langsmith_run_id' => $response['langsmith_run_id'] ?? null,
+                'tokens' => $turnTokens,
+            ];
+            if ($documentUpdated && $generatedDocument !== null) {
+                $meta['document'] = $generatedDocument;
+            }
+
             StudyPlanMessage::create([
                 'study_plan_id' => $plan->id,
                 'role' => 'assistant',
                 'content' => (string) ($response['assistant_message'] ?? ''),
-                'meta' => [
-                    'stage' => $plan->stage,
-                    'intent' => $response['intent'] ?? null,
-                    'plan_updated' => $planUpdated,
-                    'version' => $plan->version,
-                    'langsmith_run_id' => $response['langsmith_run_id'] ?? null,
-                    'tokens' => $turnTokens,
-                ],
+                'meta' => $meta,
                 'created_at' => now(),
             ]);
         });
@@ -300,6 +312,33 @@ class StudyPlanService
         );
 
         return trim((string) ($slice['text'] ?? ''));
+    }
+
+    /**
+     * @return list<array{id: int, page_number: int, caption: string}>
+     */
+    private function loadAvailableImages(StudyPlan $plan): array
+    {
+        if ($plan->page_start === null) {
+            return [];
+        }
+
+        $end = $plan->page_end ?? $plan->page_start;
+
+        return DB::table('book_images')
+            ->where('material_id', (int) $plan->material_id)
+            ->whereBetween('page_number', [(int) $plan->page_start, (int) $end])
+            ->orderBy('page_number')
+            ->orderBy('id')
+            ->limit(24)
+            ->get(['id', 'page_number', 'caption'])
+            ->map(fn ($img) => [
+                'id' => (int) $img->id,
+                'page_number' => (int) $img->page_number,
+                'caption' => (string) ($img->caption ?? ''),
+            ])
+            ->values()
+            ->all();
     }
 
     /**

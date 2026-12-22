@@ -244,6 +244,9 @@
                 $plan = $this->activePlan;
                 $planJson = is_array($plan->plan_json) ? $plan->plan_json : null;
                 $sections = $this->activeSections;
+                $generatedDocs = $plan->messages
+                    ->filter(fn ($m) => is_array($m->meta['document'] ?? null))
+                    ->values();
                 $stageLabel = match ($plan->stage) {
                     'plan_generated' => 'Plan ERCA generado · v' . $plan->version,
                     'awaiting_summary_approval' => 'Validando resumen del tramo',
@@ -294,11 +297,37 @@
                                     JSON
                                 </button>
                             @endif
+                            @if ($generatedDocs->isNotEmpty())
+                                <button
+                                    type="button"
+                                    wire:click="$set('sidebarTab', 'docs')"
+                                    class="sp-btn-neutral"
+                                    style="{{ $sidebarTab === 'docs' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
+                                >
+                                    Documentos ({{ $generatedDocs->count() }})
+                                </button>
+                            @endif
                         </div>
                     </div>
 
                     <div class="sp-scroll-area">
-                        @if ($planJson && $sidebarTab === 'json')
+                        @if ($generatedDocs->isNotEmpty() && $sidebarTab === 'docs')
+                            @foreach ($generatedDocs as $docMsg)
+                                @php $doc = $docMsg->meta['document']; @endphp
+                                <div class="sp-phase-card">
+                                    <div style="font-weight:700;font-size:0.84rem;">{{ $doc['title'] ?? 'Documento generado' }}</div>
+                                    <div style="margin-top:0.2rem;opacity:0.75;font-size:0.73rem;">
+                                        {{ \App\Services\StudyPlanDocumentExporter::KIND_LABELS[$doc['document_kind'] ?? 'exam'] ?? 'Documento' }}
+                                        · {{ count($doc['sections'] ?? []) }} secciones
+                                    </div>
+                                    <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.55rem;">
+                                        <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMsg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">PDF</a>
+                                        <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMsg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">PDF + clave</a>
+                                        <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMsg->id]) }}" target="_blank" class="sp-btn-neutral" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">Word (.docx)</a>
+                                    </div>
+                                </div>
+                            @endforeach
+                        @elseif ($planJson && $sidebarTab === 'json')
                             <pre style="margin:0;overflow:auto;border-radius:0.5rem;background:#0f172a;color:#e2e8f0;padding:0.85rem;font-size:0.75rem;line-height:1.5;">{{ json_encode($planJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre>
                         @elseif ($planJson && $sidebarTab === 'plan')
                             <div class="sp-phase-card">
@@ -388,6 +417,19 @@
                                         {{ $msg->role === 'user' ? 'Docente' : 'Asistente Educa IA' }}
                                     </div>
                                     <div>{{ $msg->content }}</div>
+                                    @if ($msg->role === 'assistant' && is_array($msg->meta['document'] ?? null))
+                                        <div style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-top:0.65rem;padding-top:0.55rem;border-top:1px solid rgba(148,163,184,0.3);">
+                                            <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $msg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
+                                                Descargar PDF
+                                            </a>
+                                            <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $msg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
+                                                PDF con clave
+                                            </a>
+                                            <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $msg->id]) }}" target="_blank" class="sp-btn-neutral" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
+                                                Descargar Word
+                                            </a>
+                                        </div>
+                                    @endif
                                 </div>
                             </div>
                         @endforeach
@@ -420,6 +462,14 @@
                                     Refutar resumen
                                 </button>
                             @elseif ($plan->stage === 'plan_generated')
+                                <button
+                                    type="button"
+                                    wire:click="useQuickPrompt('Genera un documento de prueba imprimible en PDF para los estudiantes basado en esta planificación.')"
+                                    wire:loading.attr="disabled"
+                                    class="sp-btn-approve"
+                                >
+                                    Generar prueba PDF
+                                </button>
                                 <button
                                     type="button"
                                     wire:click="useQuickPrompt('Ajusta la fase de Experiencia para que sea una actividad grupal práctica de 15 minutos.')"
