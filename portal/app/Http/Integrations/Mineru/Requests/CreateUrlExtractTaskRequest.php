@@ -18,6 +18,7 @@ final class CreateUrlExtractTaskRequest extends Request implements HasBody
         private string $modelVersion = 'vlm',
         private string $language = 'latin',
         private string $dataId = '',
+        private ?string $pageRanges = null,
     ) {}
 
     public function resolveEndpoint(): string
@@ -30,7 +31,7 @@ final class CreateUrlExtractTaskRequest extends Request implements HasBody
      */
     protected function defaultBody(): array
     {
-        return [
+        $body = [
             'url' => $this->url,
             'is_ocr' => false,
             'enable_formula' => true,
@@ -39,5 +40,10 @@ final class CreateUrlExtractTaskRequest extends Request implements HasBody
             'model_version' => $this->modelVersion,
             'data_id' => $this->dataId !== '' ? $this->dataId : 'doc-'.bin2hex(random_bytes(8)),
         ];
+        if ($this->pageRanges !== null && $this->pageRanges !== '') {
+            $body['page_ranges'] = $this->pageRanges;
+        }
+
+        return $body;
     }
 }

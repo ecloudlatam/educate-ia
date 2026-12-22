@@ -783,7 +783,21 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->firstOrFail();
         try {
             $result = app(Questionnaire::class)->result($record->parse_job, $record);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            report($e);
+            if (str_contains($e->getMessage(), 'MinerU finalizó con estado')) {
+                $opts = json_decode((string) $record->parse_options, true) ?: [];
+                unset($opts['pending_path']);
+                $opts['upload_error'] = mb_substr($e->getMessage(), 0, 240);
+                $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update([
+                    'parse_job' => null,
+                    'parse_options' => json_encode($opts, JSON_THROW_ON_ERROR),
+                    'updated_at' => now(),
+                ]);
+                Notification::make()->danger()->title($e->getMessage())->send();
+
+                return;
+            }
             $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update(['updated_at' => now()]);
             Notification::make()->danger()->title('Extracción fallida. Reintenta más tarde.')->send();
 

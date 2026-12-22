@@ -158,6 +158,15 @@ Artisan::command('educa:documents', function () {
             }
         } catch (Throwable $error) {
             logger()->warning('Error al procesar documento en MinerU', ['material' => $material->id, 'type' => $error::class, 'message' => $error->getMessage()]);
+            if (str_contains($error->getMessage(), 'MinerU finalizó con estado')) {
+                $opts = json_decode((string) $material->parse_options, true) ?: [];
+                unset($opts['pending_path']);
+                $opts['upload_error'] = mb_substr($error->getMessage(), 0, 240);
+                DB::table('materials')
+                    ->where('id', $material->id)
+                    ->where('parse_job', $material->parse_job)
+                    ->update(['parse_job' => null, 'parse_options' => json_encode($opts, JSON_THROW_ON_ERROR), 'updated_at' => now()]);
+            }
         }
     }
 })->purpose('Completar extracciones pendientes de libros e imágenes en MinerU');

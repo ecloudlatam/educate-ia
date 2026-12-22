@@ -22,6 +22,8 @@ class DocumentIngestion
 {
     public const QUEUED_UPLOAD_STATE = 'queued:upload';
 
+    public const MAX_PAGES_PER_TASK = 200;
+
     public function __construct(
         private MineruConnector $mineru,
         private BookIndexer $indexer,
@@ -116,9 +118,63 @@ class DocumentIngestion
             && ! str_ends_with($host, '.local');
     }
 
+    public function countPdfPages(string $absolutePath): int
+    {
+        if (! is_readable($absolutePath) || strtolower(pathinfo($absolutePath, PATHINFO_EXTENSION)) !== 'pdf') {
+            return 0;
+        }
+
+        if (function_exists('exec')) {
+            $out = [];
+            $code = 1;
+            @exec('pdfinfo '.escapeshellarg($absolutePath).' 2>/dev/null', $out, $code);
+            if ($code === 0) {
+                foreach ($out as $line) {
+                    if (preg_match('/^Pages:\s+(\d+)/i', trim($line), $m)) {
+                        return max(0, (int) $m[1]);
+                    }
+                }
+            }
+        }
+
+        // Fallback ligero en PHP para pruebas/entornos sin poppler-utils
+        $content = @file_get_contents($absolutePath);
+        if (! is_string($content) || $content === '') {
+            return 0;
+        }
+        if (preg_match_all('/\/Type\s*\/Page\b(?!s)/', $content, $matches) && count($matches[0]) > 0) {
+            return count($matches[0]);
+        }
+        if (preg_match_all('/\/Count\s+(\d+)/', $content, $counts) && $counts[1] !== []) {
+            return max(array_map('intval', $counts[1]));
+        }
+
+        return 0;
+    }
+
+    /**
+     * @return list<array{range: string|null, offset: int}>
+     */
+    private function buildPageChunks(string $storagePath): array
+    {
+        $totalPages = $this->countPdfPages(Storage::disk('local')->path($storagePath));
+        if ($totalPages <= self::MAX_PAGES_PER_TASK) {
+            return [['range' => null, 'offset' => 0]];
+        }
+
+        $chunks = [];
+        for ($start = 1; $start <= $totalPages; $start += self::MAX_PAGES_PER_TASK) {
+            $end = min($totalPages, $start + self::MAX_PAGES_PER_TASK - 1);
+            $chunks[] = ['range' => "{$start}-{$end}", 'offset' => $start - 1];
+        }
+
+        return $chunks;
+    }
+
     /**
      * Sube o registra en MinerU un archivo previamente guardado en Storage::disk('local') (usado por el Job en cola).
      * En producción HTTPS pública entrega una URL firmada temporal para que MinerU descargue el archivo sin timeout en el worker.
+     * Si el PDF supera 200 páginas, lo divide automáticamente en bloques con `page_ranges`.
      *
      * @param  array{material_id?: int|null, tier?: string, extract_images?: bool, group_id?: int|null, user_id?: int|null, institution_id?: int|null}  $options
      * @return array{parse_job: string, parse_options: string}
@@ -142,18 +198,31 @@ class DocumentIngestion
                 'material' => $materialId,
                 'filename' => basename($storagePath),
             ]);
-            $taskRes = $this->mineru->send(new CreateUrlExtractTaskRequest(
-                url: $signedUrl,
-                modelVersion: $modelVersion,
-                language: $language,
-            ));
-            if (($taskRes->json('code') ?? -1) !== 0) {
-                throw new \RuntimeException('MinerU rechazó la tarea por URL: '.(string) ($taskRes->json('msg') ?? 'error'));
+            $chunks = $this->buildPageChunks($storagePath);
+            $tasks = [];
+            foreach ($chunks as $chunk) {
+                $taskRes = $this->mineru->send(new CreateUrlExtractTaskRequest(
+                    url: $signedUrl,
+                    modelVersion: $modelVersion,
+                    language: $language,
+                    pageRanges: $chunk['range'],
+                ));
+                if (($taskRes->json('code') ?? -1) !== 0) {
+                    throw new \RuntimeException('MinerU rechazó la tarea por URL: '.(string) ($taskRes->json('msg') ?? 'error'));
+                }
+                $taskId = (string) ($taskRes->json('data.task_id') ?? '');
+                if ($taskId === '') {
+                    throw new \RuntimeException('MinerU no devolvió task_id.');
+                }
+                $tasks[] = [
+                    'task_id' => $taskId,
+                    'range' => $chunk['range'],
+                    'offset' => $chunk['offset'],
+                ];
             }
-            $taskId = (string) ($taskRes->json('data.task_id') ?? '');
-            if ($taskId === '') {
-                throw new \RuntimeException('MinerU no devolvió task_id.');
-            }
+
+            $isMulti = count($tasks) > 1;
+            $parseJob = $isMulti ? 'tasks:'.$tasks[0]['task_id'] : 'task:'.$tasks[0]['task_id'];
 
             $this->usageLogger->record([
                 'institution_id' => $options['institution_id'] ?? null,
@@ -162,21 +231,24 @@ class DocumentIngestion
                 'material_id' => $materialId,
                 'provider' => 'mineru',
                 'model' => $modelVersion,
-                'extracted_type' => $extractImages ? 'Envío PDF/DOCX a MinerU por URL firmada' : 'Envío PDF/DOCX a MinerU',
-                'request_payload' => ['filename' => $originalName, 'size_bytes' => $sizeBytes, 'model_version' => $modelVersion, 'mode' => 'url_pull'],
-                'response_payload' => ['task_id' => $taskId],
+                'extracted_type' => $isMulti
+                    ? 'Envío PDF a MinerU en '.count($tasks).' bloques (URL firmada)'
+                    : ($extractImages ? 'Envío PDF/DOCX a MinerU por URL firmada' : 'Envío PDF/DOCX a MinerU'),
+                'request_payload' => ['filename' => $originalName, 'size_bytes' => $sizeBytes, 'model_version' => $modelVersion, 'chunks' => $tasks],
+                'response_payload' => ['tasks' => $tasks],
                 'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
                 'status' => 'succeeded',
             ]);
 
             return [
-                'parse_job' => 'task:'.$taskId,
+                'parse_job' => $parseJob,
                 'parse_options' => json_encode([
                     'provider' => 'mineru',
                     'tier' => $modelVersion,
                     'extract_images' => $extractImages,
                     'original_name' => $originalName,
                     'pending_path' => $storagePath,
+                    ...($isMulti ? ['tasks' => $tasks] : []),
                 ], JSON_THROW_ON_ERROR),
             ];
         }
@@ -345,38 +417,100 @@ class DocumentIngestion
         $extractImages = (bool) ($options['extract_images'] ?? ($material !== null));
         $modelVersion = (string) ($options['tier'] ?? 'vlm');
 
-        $isTask = str_starts_with($job, 'task:');
-        $res = $this->mineru->send($isTask ? new GetTaskResultRequest(substr($job, 5)) : new GetBatchResultRequest($job));
-        if (($res->json('code') ?? -1) !== 0) {
-            throw new \RuntimeException('MinerU error: '.(string) ($res->json('msg') ?? 'error'));
-        }
-        $entry = $isTask ? $res->json('data') : $res->json('data.extract_result.0');
-        if (! is_array($entry)) {
-            return null;
-        }
-        $state = strtolower((string) ($entry['state'] ?? ''));
-        if (in_array($state, ['waiting-file', 'pending', 'running', 'converting'], true)) {
-            return null;
-        }
-        if ($state !== 'done') {
-            if (! empty($options['pending_path'])) {
-                Storage::disk('local')->delete((string) $options['pending_path']);
+        $chunkJobs = [];
+        if (str_starts_with($job, 'tasks:') && is_array($options['tasks'] ?? null) && $options['tasks'] !== []) {
+            foreach ($options['tasks'] as $taskSpec) {
+                if (! is_array($taskSpec) || empty($taskSpec['task_id'])) {
+                    continue;
+                }
+                $res = $this->mineru->send(new GetTaskResultRequest((string) $taskSpec['task_id']));
+                if (($res->json('code') ?? -1) !== 0) {
+                    throw new \RuntimeException('MinerU error: '.(string) ($res->json('msg') ?? 'error'));
+                }
+                $entry = $res->json('data');
+                if (! is_array($entry)) {
+                    return null;
+                }
+                $state = strtolower((string) ($entry['state'] ?? ''));
+                if (in_array($state, ['waiting-file', 'pending', 'running', 'converting'], true)) {
+                    return null;
+                }
+                if ($state !== 'done') {
+                    if (! empty($options['pending_path'])) {
+                        Storage::disk('local')->delete((string) $options['pending_path']);
+                    }
+                    throw new \RuntimeException('MinerU finalizó con estado '.$state.': '.(string) ($entry['err_msg'] ?? ''));
+                }
+                $zipUrl = (string) ($entry['full_zip_url'] ?? '');
+                if ($zipUrl === '') {
+                    throw new \RuntimeException('MinerU no devolvió full_zip_url.');
+                }
+                $chunkJobs[] = ['zip_url' => $zipUrl, 'offset' => max(0, (int) ($taskSpec['offset'] ?? 0))];
             }
-            throw new \RuntimeException('MinerU finalizó con estado '.$state.': '.(string) ($entry['err_msg'] ?? ''));
-        }
-        $zipUrl = (string) ($entry['full_zip_url'] ?? '');
-        if ($zipUrl === '') {
-            throw new \RuntimeException('MinerU no devolvió full_zip_url.');
+        } else {
+            $isTask = str_starts_with($job, 'task:');
+            $res = $this->mineru->send($isTask ? new GetTaskResultRequest(substr($job, 5)) : new GetBatchResultRequest($job));
+            if (($res->json('code') ?? -1) !== 0) {
+                throw new \RuntimeException('MinerU error: '.(string) ($res->json('msg') ?? 'error'));
+            }
+            $entry = $isTask ? $res->json('data') : $res->json('data.extract_result.0');
+            if (! is_array($entry)) {
+                return null;
+            }
+            $state = strtolower((string) ($entry['state'] ?? ''));
+            if (in_array($state, ['waiting-file', 'pending', 'running', 'converting'], true)) {
+                return null;
+            }
+            if ($state !== 'done') {
+                if (! empty($options['pending_path'])) {
+                    Storage::disk('local')->delete((string) $options['pending_path']);
+                }
+                throw new \RuntimeException('MinerU finalizó con estado '.$state.': '.(string) ($entry['err_msg'] ?? ''));
+            }
+            $zipUrl = (string) ($entry['full_zip_url'] ?? '');
+            if ($zipUrl === '') {
+                throw new \RuntimeException('MinerU no devolvió full_zip_url.');
+            }
+            $chunkJobs[] = ['zip_url' => $zipUrl, 'offset' => 0];
         }
 
-        $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_');
-        if ($tmpZip === false) {
-            throw new \RuntimeException('No se pudo crear archivo temporal ZIP.');
-        }
-
+        $tmpZips = [];
         try {
-            file_put_contents($tmpZip, $this->sendSolo(new DownloadZipRequest($zipUrl))->body());
-            ['pages' => $validPages, 'images' => $zipImages, 'meta' => $imageMeta] = $this->parseZip($tmpZip);
+            $validPages = [];
+            $zipBundles = [];
+            foreach ($chunkJobs as $chunkIdx => $chunkJob) {
+                $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_');
+                if ($tmpZip === false) {
+                    throw new \RuntimeException('No se pudo crear archivo temporal ZIP.');
+                }
+                $tmpZips[] = $tmpZip;
+                file_put_contents($tmpZip, $this->sendSolo(new DownloadZipRequest($chunkJob['zip_url']))->body());
+
+                ['pages' => $chunkPages, 'images' => $zipImages, 'meta' => $imageMeta] = $this->parseZip($tmpZip);
+                $offset = $chunkJob['offset'];
+                if ($offset > 0 && $chunkPages !== []) {
+                    $minPage = min(array_column($chunkPages, 'page'));
+                    if ($minPage <= $offset) {
+                        foreach ($chunkPages as &$pg) {
+                            $pg['page'] += $offset;
+                        }
+                        unset($pg);
+                        foreach ($imageMeta as &$im) {
+                            $im['page'] += $offset;
+                        }
+                        unset($im);
+                    }
+                }
+                foreach ($chunkPages as $pg) {
+                    $validPages[$pg['page']] = $pg;
+                }
+                if ($zipImages !== []) {
+                    $zipBundles[] = ['path' => $tmpZip, 'images' => $zipImages, 'meta' => $imageMeta];
+                }
+            }
+
+            ksort($validPages);
+            $validPages = array_values($validPages);
             if ($validPages === []) {
                 throw new \RuntimeException('MinerU no devolvió contenido extraíble.');
             }
@@ -388,9 +522,9 @@ class DocumentIngestion
 
             $materialId = (int) $material->id;
             $savedImagesCount = 0;
-            $onReady = function () use ($extractImages, $materialId, $tmpZip, $zipImages, $imageMeta, &$savedImagesCount): void {
-                if ($extractImages && $zipImages !== []) {
-                    $savedImagesCount = $this->storeZipImages($materialId, $tmpZip, $zipImages, $imageMeta);
+            $onReady = function () use ($extractImages, $materialId, $zipBundles, &$savedImagesCount): void {
+                if ($extractImages && $zipBundles !== []) {
+                    $savedImagesCount = $this->storeZipBundlesImages($materialId, $zipBundles);
                 }
             };
 
@@ -399,7 +533,9 @@ class DocumentIngestion
                 return null;
             }
         } finally {
-            @unlink($tmpZip);
+            foreach ($tmpZips as $tmpZip) {
+                @unlink($tmpZip);
+            }
         }
 
         $estimatedTokens = max(1, (int) ceil(mb_strlen($combinedMarkdown) / 4));
@@ -580,51 +716,56 @@ class DocumentIngestion
     }
 
     /**
-     * @param  array<string, string>  $zipImages
-     * @param  array<string, array{page: int, caption: string}>  $meta
+     * @param  list<array{path: string, images: array<string, string>, meta: array<string, array{page: int, caption: string}>}>  $bundles
      */
-    private function storeZipImages(int $materialId, string $zipPath, array $zipImages, array $meta): int
+    private function storeZipBundlesImages(int $materialId, array $bundles): int
     {
-        $zip = new \ZipArchive();
-        if ($zip->open($zipPath) !== true) {
-            return 0;
-        }
+        DB::table('book_images')->where('material_id', $materialId)->delete();
+        $saved = $idx = 0;
 
-        try {
-            DB::table('book_images')->where('material_id', $materialId)->delete();
-            $saved = $idx = 0;
-            foreach (array_slice($zipImages, 0, 250, true) as $base => $entryName) {
-                $bytes = $zip->getFromName($entryName);
-                if (! is_string($bytes) || $bytes === '' || strlen($bytes) > 15_000_000) {
-                    continue;
-                }
-                $page = $meta[$base]['page'] ?? 1;
-                $caption = $meta[$base]['caption'] ?? "Figura página {$page}";
-                $ext = strtolower(pathinfo($base, PATHINFO_EXTENSION));
-                $ext = in_array($ext, ['png', 'jpg', 'jpeg', 'webp', 'gif'], true) ? $ext : 'png';
-                $mime = in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : "image/{$ext}";
-                $safe = Str::slug(pathinfo($base, PATHINFO_FILENAME)) ?: ('img-'.($idx + 1));
-                $storagePath = "book-images/{$materialId}/p{$page}-{$idx}-{$safe}.{$ext}";
-                Storage::disk('local')->put($storagePath, $bytes);
-
-                DB::table('book_images')->insert([
-                    'material_id' => $materialId,
-                    'section_id' => null,
-                    'page_number' => $page,
-                    'filename' => mb_substr($base, 0, 250),
-                    'storage_path' => $storagePath,
-                    'mime_type' => $mime,
-                    'size_bytes' => strlen($bytes),
-                    'caption' => mb_substr($caption, 0, 500),
-                    'created_at' => now(),
-                ]);
-                $saved++;
-                $idx++;
+        foreach ($bundles as $bundle) {
+            $zip = new \ZipArchive();
+            if ($zip->open($bundle['path']) !== true) {
+                continue;
             }
+            try {
+                foreach ($bundle['images'] as $base => $entryName) {
+                    if ($saved >= 500) {
+                        break 2;
+                    }
+                    $bytes = $zip->getFromName($entryName);
+                    if (! is_string($bytes) || $bytes === '' || strlen($bytes) > 15_000_000) {
+                        continue;
+                    }
+                    $meta = $bundle['meta'];
+                    $page = $meta[$base]['page'] ?? 1;
+                    $caption = $meta[$base]['caption'] ?? "Figura página {$page}";
+                    $ext = strtolower(pathinfo($base, PATHINFO_EXTENSION));
+                    $ext = in_array($ext, ['png', 'jpg', 'jpeg', 'webp', 'gif'], true) ? $ext : 'png';
+                    $mime = in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : "image/{$ext}";
+                    $safe = Str::slug(pathinfo($base, PATHINFO_FILENAME)) ?: ('img-'.($idx + 1));
+                    $storagePath = "book-images/{$materialId}/p{$page}-{$idx}-{$safe}.{$ext}";
+                    Storage::disk('local')->put($storagePath, $bytes);
 
-            return $saved;
-        } finally {
-            $zip->close();
+                    DB::table('book_images')->insert([
+                        'material_id' => $materialId,
+                        'section_id' => null,
+                        'page_number' => $page,
+                        'filename' => mb_substr($base, 0, 250),
+                        'storage_path' => $storagePath,
+                        'mime_type' => $mime,
+                        'size_bytes' => strlen($bytes),
+                        'caption' => mb_substr($caption, 0, 500),
+                        'created_at' => now(),
+                    ]);
+                    $saved++;
+                    $idx++;
+                }
+            } finally {
+                $zip->close();
+            }
         }
+
+        return $saved;
     }
 }
