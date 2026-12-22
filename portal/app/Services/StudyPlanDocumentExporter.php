@@ -10,10 +10,10 @@ use Illuminate\Support\Facades\Storage;
 class StudyPlanDocumentExporter
 {
     public const KIND_LABELS = [
-        'exam' => 'Evaluación imprimible',
+        'exam' => 'Evaluación en Word',
         'worksheet' => 'Taller / Hoja de actividades',
         'study_guide' => 'Guía de estudio',
-        'study_plan_doc' => 'Documento de planificación ERCA',
+        'study_plan_doc' => 'Plan de estudio ERCA',
     ];
 
     /**
@@ -27,7 +27,7 @@ class StudyPlanDocumentExporter
 
         $html = view('reports.study-plan-document-pdf', [
             'document' => $document,
-            'kindLabel' => self::KIND_LABELS[(string) ($document['document_kind'] ?? 'exam')] ?? 'Documento pedagógico',
+            'kindLabel' => self::KIND_LABELS[(string) ($document['document_kind'] ?? 'study_plan_doc')] ?? 'Documento pedagógico',
             'sections' => $sections,
             'institution' => (string) ($meta['institution'] ?? 'Educa IA'),
             'author' => (string) ($meta['author'] ?? ''),
@@ -49,6 +49,8 @@ class StudyPlanDocumentExporter
     }
 
     /**
+     * Genera un archivo Word (.docx) estructurado con tablas/cuadrículas OOXML reales (ficha informativa + matriz ERCA + secciones).
+     *
      * @param  array<string, mixed>  $document
      * @param  array{institution: string, author?: string, material_id: int, include_answers?: bool}  $meta
      */
@@ -59,44 +61,102 @@ class StudyPlanDocumentExporter
         }
 
         $includeAnswers = (bool) ($meta['include_answers'] ?? false);
-        $kind = (string) ($document['document_kind'] ?? 'exam');
+        $kind = (string) ($document['document_kind'] ?? 'study_plan_doc');
         $kindLabel = self::KIND_LABELS[$kind] ?? 'Documento pedagógico';
-        $title = $this->xml((string) ($document['title'] ?? $kindLabel));
+        $title = trim((string) ($document['title'] ?? $kindLabel));
         $subtitle = trim((string) ($document['subtitle'] ?? ''));
         $subject = trim((string) ($document['subject_area'] ?? ''));
         $duration = trim((string) ($document['estimated_duration'] ?? ''));
-        $institution = $this->xml((string) ($meta['institution'] ?? 'Educa IA'));
+        $institution = trim((string) ($meta['institution'] ?? 'Educa IA'));
+        $author = trim((string) ($meta['author'] ?? ''));
         $dateLabel = now()->timezone('America/Guayaquil')->format('d/m/Y');
+        $instructions = trim((string) ($document['general_instructions'] ?? ''));
 
         $body = [];
-        $body[] = $this->paragraph($institution.' · '.$this->xml($kindLabel), bold: true, size: 18, color: '0F766E', spaceAfter: 60);
-        $body[] = $this->paragraph($title, bold: true, size: 32, color: '0F172A', spaceAfter: 60);
-
-        $metaParts = array_filter([$subject, $duration, "Fecha: {$dateLabel}", $includeAnswers ? 'CLAVE DOCENTE' : null]);
+        $body[] = $this->paragraph($this->xml(mb_strtoupper($institution).' · '.mb_strtoupper($kindLabel)), bold: true, size: 17, color: '0F766E', spaceAfter: 40);
+        $body[] = $this->paragraph($this->xml($title), bold: true, size: 32, color: '0F172A', spaceAfter: 60);
         if ($subtitle !== '') {
-            $body[] = $this->paragraph($this->xml($subtitle), size: 20, color: '475569', spaceAfter: 60);
+            $body[] = $this->paragraph($this->xml($subtitle), size: 20, color: '475569', spaceAfter: 100);
         }
-        if ($metaParts !== []) {
-            $body[] = $this->paragraph($this->xml(implode('  |  ', $metaParts)), bold: true, size: 18, color: $includeAnswers ? 'B45309' : '334155', spaceAfter: 160);
-        }
+
+        // 1. Tabla de datos informativos (cuadrícula 2 columnas)
+        $infoRows = [
+            ['Institución', $institution, 'Fecha', $dateLabel],
+            ['Asignatura / Tema', $subject ?: '—', 'Duración estimada', $duration ?: '—'],
+            ['Tipo de documento', $kindLabel.($includeAnswers ? ' (Clave docente)' : ''), 'Docente', $author ?: '—'],
+        ];
+        $body[] = $this->table(
+            headers: [],
+            rows: $infoRows,
+            colWidths: [1900, 3200, 1900, 2638],
+            labelCols: [0, 2],
+        );
 
         if (! $includeAnswers && in_array($kind, ['exam', 'worksheet'], true)) {
-            $body[] = $this->paragraph('Nombre completo: ______________________________________________    Fecha: ________________________', size: 20, spaceAfter: 80);
-            $body[] = $this->paragraph('Curso / Paralelo: ___________________________    Calificación: _________ / 10', size: 20, spaceAfter: 180);
+            $body[] = $this->paragraph('', size: 8, spaceAfter: 40);
+            $body[] = $this->table(
+                headers: [],
+                rows: [
+                    ['Estudiante', '___________________________________', 'Fecha', '_______________'],
+                    ['Curso / Paralelo', '______________________', 'Calificación', '______ / 10'],
+                ],
+                colWidths: [1700, 3700, 1500, 2738],
+                labelCols: [0, 2],
+            );
         }
 
-        $instructions = trim((string) ($document['general_instructions'] ?? ''));
         if ($instructions !== '') {
-            $body[] = $this->paragraph('Indicaciones generales: '.$this->xml($instructions), size: 20, color: '334155', spaceAfter: 160);
+            $body[] = $this->paragraph(
+                $this->xml(($kind === 'study_plan_doc' ? 'Objetivo general / Enfoque: ' : 'Indicaciones generales: ').$instructions),
+                size: 20,
+                color: '1E293B',
+                spaceBefore: 140,
+                spaceAfter: 140,
+            );
         }
 
+        // 2. Cuadrícula principal (Matriz ERCA o tabla de planificación)
+        $tableRows = is_array($document['table_rows'] ?? null) ? $document['table_rows'] : [];
+        if ($tableRows !== []) {
+            $body[] = $this->paragraph(
+                $this->xml($kind === 'study_plan_doc' ? 'Matriz de Planificación Metodológica ERCA' : 'Cuadrícula de Contenidos y Actividades'),
+                bold: true,
+                size: 24,
+                color: '0F766E',
+                spaceBefore: 140,
+                spaceAfter: 80,
+            );
+
+            $gridRows = [];
+            foreach ($tableRows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $gridRows[] = [
+                    trim((string) ($row['phase_or_label'] ?? '')),
+                    trim((string) ($row['objective'] ?? '')),
+                    trim((string) ($row['content_and_explanation'] ?? '')),
+                    trim((string) ($row['resources_and_assessment'] ?? '')),
+                ];
+            }
+            if ($gridRows !== []) {
+                $body[] = $this->table(
+                    headers: ['Fase / Tiempo', 'Objetivo', 'Explicación del tema y actividades', 'Recursos / Evaluación'],
+                    rows: $gridRows,
+                    colWidths: [1550, 2150, 3988, 1950],
+                    labelCols: [0],
+                );
+            }
+        }
+
+        // 3. Secciones complementarias (actividades, preguntas, lectura, clave docente)
         foreach (($document['sections'] ?? []) as $sec) {
             if (! is_array($sec)) {
                 continue;
             }
             $heading = trim((string) ($sec['heading'] ?? ''));
             if ($heading !== '') {
-                $body[] = $this->paragraph($this->xml($heading), bold: true, size: 24, color: '0F766E', spaceBefore: 160, spaceAfter: 60);
+                $body[] = $this->paragraph($this->xml($heading), bold: true, size: 24, color: '0F766E', spaceBefore: 180, spaceAfter: 60);
             }
             $secInstr = trim((string) ($sec['instructions'] ?? ''));
             if ($secInstr !== '') {
@@ -106,29 +166,53 @@ class StudyPlanDocumentExporter
             if ($secBody !== '') {
                 $body[] = $this->paragraph($this->xml($secBody), size: 20, spaceAfter: 100);
             }
-            foreach (($sec['items'] ?? []) as $item) {
-                $text = trim((string) $item);
-                if ($text === '') {
-                    continue;
-                }
-                $body[] = $this->paragraph($this->xml($text), size: 20, indentLeft: 240, spaceBefore: 60, spaceAfter: 80);
-                if (! $includeAnswers && in_array($kind, ['exam', 'worksheet'], true)) {
-                    $body[] = $this->paragraph('____________________________________________________________________________________', size: 18, color: '94A3B8', indentLeft: 240, spaceAfter: 80);
+
+            $items = array_values(array_filter(array_map(fn ($v) => trim((string) $v), $sec['items'] ?? [])));
+            if ($items !== []) {
+                if (in_array($kind, ['exam', 'worksheet'], true)) {
+                    foreach ($items as $item) {
+                        $body[] = $this->paragraph($this->xml($item), size: 20, indentLeft: 200, spaceBefore: 60, spaceAfter: 60);
+                        if (! $includeAnswers) {
+                            $body[] = $this->paragraph('____________________________________________________________________________________', size: 18, color: '94A3B8', indentLeft: 200, spaceAfter: 80);
+                        }
+                    }
+                } else {
+                    $itemRows = [];
+                    foreach ($items as $idx => $item) {
+                        $itemRows[] = [(string) ($idx + 1), $item];
+                    }
+                    $body[] = $this->table(
+                        headers: ['#', 'Actividad / Indicador'],
+                        rows: $itemRows,
+                        colWidths: [700, 8938],
+                        labelCols: [0],
+                    );
                 }
             }
+
             if ($includeAnswers && ! empty($sec['answer_key'])) {
-                $body[] = $this->paragraph('Clave de respuestas:', bold: true, size: 19, color: '065F46', spaceBefore: 80, spaceAfter: 40);
-                foreach ($sec['answer_key'] as $ans) {
+                $keyRows = [];
+                foreach ($sec['answer_key'] as $idx => $ans) {
                     $ansText = trim((string) $ans);
                     if ($ansText !== '') {
-                        $body[] = $this->paragraph($this->xml($ansText), size: 19, color: '065F46', indentLeft: 240, spaceAfter: 40);
+                        $keyRows[] = [(string) ($idx + 1), $ansText];
                     }
+                }
+                if ($keyRows !== []) {
+                    $body[] = $this->paragraph('Clave de respuestas (Docente)', bold: true, size: 19, color: '065F46', spaceBefore: 100, spaceAfter: 40);
+                    $body[] = $this->table(
+                        headers: ['#', 'Respuesta esperada / Criterio'],
+                        rows: $keyRows,
+                        colWidths: [700, 8938],
+                        labelCols: [0],
+                        headerFill: '065F46',
+                    );
                 }
             }
         }
 
-        if ($includeAnswers && filled($document['teacher_notes'] ?? null)) {
-            $body[] = $this->paragraph('Notas para el docente', bold: true, size: 22, color: '92400E', spaceBefore: 180, spaceAfter: 60);
+        if (filled($document['teacher_notes'] ?? null) && ($includeAnswers || $kind === 'study_plan_doc')) {
+            $body[] = $this->paragraph('Observaciones y evaluación docente', bold: true, size: 22, color: '92400E', spaceBefore: 180, spaceAfter: 60);
             $body[] = $this->paragraph($this->xml((string) $document['teacher_notes']), size: 19, color: '78350F', spaceAfter: 80);
         }
 
@@ -170,6 +254,92 @@ class StudyPlanDocumentExporter
         @unlink($tmp);
 
         return $binary;
+    }
+
+    /**
+     * @param  list<string>  $headers
+     * @param  list<list<string>>  $rows
+     * @param  list<int>  $colWidths
+     * @param  list<int>  $labelCols
+     */
+    private function table(
+        array $headers,
+        array $rows,
+        array $colWidths,
+        array $labelCols = [],
+        string $headerFill = '0F766E',
+    ): string {
+        $totalWidth = array_sum($colWidths);
+        $tblPr = '<w:tblPr>'
+            .'<w:tblW w:w="'.$totalWidth.'" w:type="dxa"/>'
+            .'<w:tblBorders>'
+            .'<w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+            .'<w:left w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+            .'<w:bottom w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+            .'<w:right w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+            .'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>'
+            .'<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>'
+            .'</w:tblBorders>'
+            .'<w:tblCellMar>'
+            .'<w:top w:w="100" w:type="dxa"/><w:left w:w="130" w:type="dxa"/>'
+            .'<w:bottom w:w="100" w:type="dxa"/><w:right w:w="130" w:type="dxa"/>'
+            .'</w:tblCellMar>'
+            .'</w:tblPr>';
+
+        $gridCols = implode('', array_map(fn (int $w): string => '<w:gridCol w:w="'.$w.'"/>', $colWidths));
+        $xmlRows = [];
+
+        if ($headers !== []) {
+            $cells = [];
+            foreach ($headers as $idx => $label) {
+                $width = $colWidths[$idx] ?? 2000;
+                $cells[] = $this->tableCell($label, $width, bold: true, color: 'FFFFFF', fill: $headerFill, size: 19);
+            }
+            $xmlRows[] = '<w:tr><w:trPr><w:tblHeader/></w:trPr>'.implode('', $cells).'</w:tr>';
+        }
+
+        foreach ($rows as $rIdx => $row) {
+            $cells = [];
+            $rowFill = $rIdx % 2 === 1 ? 'F8FAFC' : 'FFFFFF';
+            foreach ($colWidths as $cIdx => $width) {
+                $val = (string) ($row[$cIdx] ?? '');
+                $isLabel = in_array($cIdx, $labelCols, true);
+                $fill = $isLabel && $headers === [] ? 'F1F5F9' : $rowFill;
+                $cells[] = $this->tableCell(
+                    $val,
+                    $width,
+                    bold: $isLabel,
+                    color: $isLabel ? '0F172A' : '1E293B',
+                    fill: $fill,
+                    size: 18,
+                );
+            }
+            $xmlRows[] = '<w:tr>'.implode('', $cells).'</w:tr>';
+        }
+
+        return '<w:tbl>'.$tblPr.'<w:tblGrid>'.$gridCols.'</w:tblGrid>'.implode('', $xmlRows).'</w:tbl>';
+    }
+
+    private function tableCell(
+        string $text,
+        int $width,
+        bool $bold = false,
+        string $color = '1E293B',
+        string $fill = 'FFFFFF',
+        int $size = 18,
+    ): string {
+        $lines = preg_split('/\R/u', trim($text)) ?: [''];
+        $paragraphs = [];
+        foreach ($lines as $line) {
+            $paragraphs[] = $this->paragraph($this->xml($line), bold: $bold, size: $size, color: $color, spaceAfter: 30);
+        }
+
+        return '<w:tc><w:tcPr>'
+            .'<w:tcW w:w="'.$width.'" w:type="dxa"/>'
+            .'<w:shd w:val="clear" w:color="auto" w:fill="'.$fill.'"/>'
+            .'</w:tcPr>'
+            .implode('', $paragraphs)
+            .'</w:tc>';
     }
 
     /**

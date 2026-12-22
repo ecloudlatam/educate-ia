@@ -313,17 +313,23 @@
                     <div class="sp-scroll-area">
                         @if ($generatedDocs->isNotEmpty() && $sidebarTab === 'docs')
                             @foreach ($generatedDocs as $docMsg)
-                                @php $doc = $docMsg->meta['document']; @endphp
+                                @php
+                                    $doc = $docMsg->meta['document'];
+                                    $docKind = (string) ($doc['document_kind'] ?? 'study_plan_doc');
+                                    $hasAnswers = in_array($docKind, ['exam', 'worksheet'], true);
+                                @endphp
                                 <div class="sp-phase-card">
-                                    <div style="font-weight:700;font-size:0.84rem;">{{ $doc['title'] ?? 'Documento generado' }}</div>
+                                    <div style="font-weight:700;font-size:0.84rem;">{{ $doc['title'] ?? 'Documento Word generado' }}</div>
                                     <div style="margin-top:0.2rem;opacity:0.75;font-size:0.73rem;">
-                                        {{ \App\Services\StudyPlanDocumentExporter::KIND_LABELS[$doc['document_kind'] ?? 'exam'] ?? 'Documento' }}
-                                        · {{ count($doc['sections'] ?? []) }} secciones
+                                        {{ \App\Services\StudyPlanDocumentExporter::KIND_LABELS[$docKind] ?? 'Documento Word' }}
+                                        @if (! empty($doc['table_rows'])) · Cuadrícula {{ count($doc['table_rows']) }} filas @endif
+                                        @if (! empty($doc['sections'])) · {{ count($doc['sections']) }} secciones @endif
                                     </div>
                                     <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.55rem;">
-                                        <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMsg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">PDF</a>
-                                        <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMsg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">PDF + clave</a>
-                                        <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMsg->id]) }}" target="_blank" class="sp-btn-neutral" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.6rem;">Word (.docx)</a>
+                                        <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMsg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.65rem;">Descargar Word (.docx)</a>
+                                        @if ($hasAnswers)
+                                            <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMsg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.72rem;padding:0.32rem 0.65rem;">Word con clave</a>
+                                        @endif
                                     </div>
                                 </div>
                             @endforeach
@@ -342,23 +348,45 @@
                                 @endif
                             </div>
 
-                            @foreach ($planJson['phases'] ?? [] as $phase)
-                                <div class="sp-phase-card">
-                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.35rem;">
-                                        <span style="font-weight:700;color:#0d9488;">{{ $phase['phase'] ?? '' }}</span>
-                                        <span style="font-size:0.72rem;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} minutos</span>
-                                    </div>
-                                    @if (! empty($phase['objective']))
-                                        <p style="margin:0 0 0.4rem 0;font-weight:500;">{{ $phase['objective'] }}</p>
-                                    @endif
-                                    @php
-                                        $devText = $phase['development'] ?? (is_array($phase['activities'] ?? null) ? implode(' ', $phase['activities']) : '');
-                                    @endphp
-                                    @if ($devText !== '')
-                                        <p style="margin:0;line-height:1.5;opacity:0.9;">{{ $devText }}</p>
-                                    @endif
-                                </div>
-                            @endforeach
+                            <div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:0.5rem;">
+                                <table style="width:100%;border-collapse:collapse;font-size:0.74rem;line-height:1.45;">
+                                    <thead>
+                                        <tr style="background:#0f766e;color:#ffffff;text-align:left;">
+                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Fase</th>
+                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Objetivo</th>
+                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Cómo explicarlo y actividades</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach ($planJson['phases'] ?? [] as $phase)
+                                            @php
+                                                $devText = $phase['development'] ?? (is_array($phase['activities'] ?? null) ? implode(' ', $phase['activities']) : '');
+                                            @endphp
+                                            <tr style="border-top:1px solid #e2e8f0;vertical-align:top;">
+                                                <td style="padding:0.5rem 0.55rem;font-weight:700;color:#0f766e;white-space:nowrap;">
+                                                    {{ $phase['phase'] ?? '' }}<br>
+                                                    <span style="font-weight:500;opacity:0.75;">{{ $phase['duration_minutes'] ?? 15 }} min</span>
+                                                </td>
+                                                <td style="padding:0.5rem 0.55rem;">{{ $phase['objective'] ?? '' }}</td>
+                                                <td style="padding:0.5rem 0.55rem;">
+                                                    @if (! empty($phase['teacher_explanation']))
+                                                        <div style="margin-bottom:0.35rem;"><strong>Explicación:</strong> {{ $phase['teacher_explanation'] }}</div>
+                                                    @endif
+                                                    @if ($devText !== '')
+                                                        <div>{{ $devText }}</div>
+                                                    @endif
+                                                    @if (! empty($phase['resources']))
+                                                        @php
+                                                            $resText = is_array($phase['resources']) ? implode(', ', $phase['resources']) : (string) $phase['resources'];
+                                                        @endphp
+                                                        <div style="margin-top:0.3rem;opacity:0.75;"><strong>Recursos:</strong> {{ $resText }}</div>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
 
                             @if (! empty($planJson['assessment_strategy']))
                                 <div style="border-radius:0.5rem;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:0.75rem;font-size:0.78rem;">
@@ -418,16 +446,19 @@
                                     </div>
                                     <div>{{ $msg->content }}</div>
                                     @if ($msg->role === 'assistant' && is_array($msg->meta['document'] ?? null))
+                                        @php
+                                            $bubbleDocKind = (string) ($msg->meta['document']['document_kind'] ?? 'study_plan_doc');
+                                            $bubbleHasAnswers = in_array($bubbleDocKind, ['exam', 'worksheet'], true);
+                                        @endphp
                                         <div style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-top:0.65rem;padding-top:0.55rem;border-top:1px solid rgba(148,163,184,0.3);">
-                                            <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $msg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
-                                                Descargar PDF
+                                            <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $msg->id]) }}" target="_blank" class="sp-btn-approve" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.7rem;">
+                                                Descargar Word (.docx)
                                             </a>
-                                            <a href="{{ route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $msg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
-                                                PDF con clave
-                                            </a>
-                                            <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $msg->id]) }}" target="_blank" class="sp-btn-neutral" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.65rem;">
-                                                Descargar Word
-                                            </a>
+                                            @if ($bubbleHasAnswers)
+                                                <a href="{{ route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $msg->id, 'answers' => 1]) }}" target="_blank" class="sp-btn-refute" style="text-decoration:none;font-size:0.74rem;padding:0.35rem 0.7rem;">
+                                                    Word con clave docente
+                                                </a>
+                                            @endif
                                         </div>
                                     @endif
                                 </div>
@@ -464,20 +495,20 @@
                             @elseif ($plan->stage === 'plan_generated')
                                 <button
                                     type="button"
-                                    wire:click="useQuickPrompt('Genera el documento físico imprimible en PDF de este plan de estudio ERCA.')"
+                                    wire:click="useQuickPrompt('Estoy de acuerdo con el ERCA. Genera el documento en Word con tabla del plan de estudio.')"
                                     wire:loading.attr="disabled"
                                     class="sp-btn-approve"
                                 >
-                                    Generar Plan ERCA (PDF)
+                                    Aprobar y generar Plan en Word (.docx)
                                 </button>
                                 <button
                                     type="button"
-                                    wire:click="useQuickPrompt('Genera un documento de prueba imprimible en PDF para los estudiantes basado en esta planificación.')"
+                                    wire:click="useQuickPrompt('Genera un taller o prueba en Word (.docx) para los estudiantes basado en esta planificación.')"
                                     wire:loading.attr="disabled"
                                     class="sp-btn-approve"
                                     style="background:#0f766e;"
                                 >
-                                    Generar prueba PDF
+                                    Generar taller / prueba (Word)
                                 </button>
                                 <button
                                     type="button"

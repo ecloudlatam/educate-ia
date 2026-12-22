@@ -201,6 +201,15 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
         state.get("current_plan") or state.get("scope_summary") or state.get("slice_excerpt")
     )
     doc_triggers = (
+        "genera word",
+        "generar word",
+        "genera el word",
+        "genera un word",
+        "en word",
+        "archivo word",
+        "exporta word",
+        "exportar word",
+        "descargar word",
         "genera pdf",
         "generar pdf",
         "genera el pdf",
@@ -209,15 +218,16 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
         "generar documento",
         "genera el documento",
         "genera un documento",
-        "exporta pdf",
-        "exportar pdf",
-        "descargar pdf",
+        "exporta el plan",
+        "exportar el plan",
         "documento físico",
         "documento fisico",
+        "prueba word",
+        "examen word",
+        "taller word",
         "prueba pdf",
         "examen pdf",
         "taller pdf",
-        "word",
         "docx",
     )
     if has_material_context and any(t in lower_msg for t in doc_triggers):
@@ -441,12 +451,22 @@ def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = ""
         name = str(phase.get("phase") or "").strip()
         mins = phase.get("duration_minutes") or 15
         objective = str(phase.get("objective") or "").strip()
+        explanation = str(phase.get("teacher_explanation") or "").strip()
         development = str(phase.get("development") or "").strip()
+        resources = str(phase.get("resources") or "").strip()
         if not development:
             acts = [str(a).strip() for a in (phase.get("activities") or []) if str(a).strip()]
             development = " ".join(acts)
 
-        body_parts = [p for p in [objective, development] if p]
+        body_parts = []
+        if objective:
+            body_parts.append(f"Objetivo: {objective}")
+        if explanation:
+            body_parts.append(f"Cómo explicarlo: {explanation}")
+        if development:
+            body_parts.append(f"Actividades: {development}")
+        if resources:
+            body_parts.append(f"Recursos: {resources}")
         sections.append(f"{name} ({mins} minutos)\n" + "\n".join(body_parts))
 
     assessment = str(plan_dict.get("assessment_strategy") or "").strip()
@@ -455,6 +475,11 @@ def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = ""
 
     if closing_note.strip():
         sections.append(closing_note.strip())
+    else:
+        sections.append(
+            "¿Estás de acuerdo con esta propuesta ERCA para generar el documento Word (.docx) con tabla, "
+            "o deseas ajustar o pulir alguna fase primero?"
+        )
 
     return "\n\n".join(sections)
 
@@ -600,45 +625,51 @@ def _format_images_catalog(images: list[dict[str, Any]]) -> str:
 
 def _format_document_for_chat(doc_dict: dict[str, Any], closing_note: str = "") -> str:
     kind_labels = {
-        "exam": "Evaluación imprimible",
-        "worksheet": "Taller / Hoja de actividades",
-        "study_guide": "Guía de estudio",
-        "study_plan_doc": "Documento de planificación ERCA",
+        "exam": "Evaluación en Word (.docx)",
+        "worksheet": "Taller / Hoja de actividades en Word (.docx)",
+        "study_guide": "Guía de estudio en Word (.docx)",
+        "study_plan_doc": "Plan de estudio ERCA en Word (.docx)",
     }
-    kind_label = kind_labels.get(str(doc_dict.get("document_kind") or "exam"), "Documento pedagógico")
+    kind_label = kind_labels.get(str(doc_dict.get("document_kind") or "study_plan_doc"), "Documento Word (.docx)")
     title = str(doc_dict.get("title") or kind_label).strip()
     duration = str(doc_dict.get("estimated_duration") or "").strip()
+    table_rows = doc_dict.get("table_rows") or []
     sections = doc_dict.get("sections") or []
     total_items = sum(len(s.get("items") or []) for s in sections if isinstance(s, dict))
 
-    lines = [f"DOCUMENTO GENERADO ({kind_label}): {title}"]
+    lines = [f"DOCUMENTO WORD GENERADO ({kind_label}): {title}"]
     meta = [p for p in [str(doc_dict.get("subject_area") or "").strip(), duration] if p]
     if meta:
         lines.append(" | ".join(meta))
-    lines.append(
-        f"Incluye {len(sections)} secciones"
-        + (f" y {total_items} actividades/preguntas." if total_items > 0 else ".")
-    )
+    summary_parts = []
+    if table_rows:
+        summary_parts.append(f"cuadrícula ERCA de {len(table_rows)} filas")
+    if sections:
+        summary_parts.append(f"{len(sections)} secciones")
+    if total_items > 0:
+        summary_parts.append(f"{total_items} actividades/preguntas")
+    if summary_parts:
+        lines.append("Incluye " + ", ".join(summary_parts) + ".")
     if closing_note.strip():
         lines.append(closing_note.strip())
     return "\n\n".join(lines)
 
 
 async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
-    """Nodo dedicado: compila un documento imprimible estructurado (examen, taller o guía) para exportar a PDF/DOCX."""
+    """Nodo dedicado: compila un documento Word (.docx) estructurado con tablas (plan ERCA, taller o prueba)."""
     model_name = state.get("model_name") or get_default_gemini_model()
     excerpt, _ = clean_and_sample_excerpt(state.get("slice_excerpt") or "", 28000)
     run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
     available_images = state.get("available_images") or []
     valid_image_ids = {int(img["id"]) for img in available_images if "id" in img}
-    requested_kind = state.get("document_kind") or "exam"
+    requested_kind = state.get("document_kind") or "study_plan_doc"
 
     user_prompt = (
         f'Asignatura / libro: "{state.get("book_title")}".\n'
         f"Tipo de documento solicitado: {requested_kind}.\n"
         f"SOLICITUD DEL DOCENTE:\n{state.get('feedback') or state.get('user_message')}\n\n"
         + (
-            f"PLAN ERCA ACTUAL (JSON):\n{json.dumps(state.get('current_plan'), ensure_ascii=False)}\n\n"
+            f"PLAN ERCA ACORDADO CON EL DOCENTE (JSON):\n{json.dumps(state.get('current_plan'), ensure_ascii=False)}\n\n"
             if state.get("current_plan")
             else ""
         )
@@ -647,10 +678,11 @@ async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
             if state.get("scope_summary")
             else ""
         )
-        + f"FIGURAS DISPONIBLES DEL LIBRO (usa solo IDs válidos si aportan a una pregunta/sección):\n{_format_images_catalog(available_images)}\n\n"
+        + f"FIGURAS DISPONIBLES DEL LIBRO (usa solo IDs válidos si aportan):\n{_format_images_catalog(available_images)}\n\n"
         + f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
-        "Genera el documento estructurado listo para exportar a PDF y Word para entregar a los estudiantes, "
-        "incluyendo consignas claras, ítems o actividades concretas y clave de respuestas para el docente."
+        "Genera el documento Word (.docx) estructurado con cuadrícula/tabla (`table_rows`) para que sea fácil de leer "
+        "y usar en clase. Si `document_kind` es `study_plan_doc`, incluye obligatoriamente las 4 fases ERCA en `table_rows` "
+        "con objetivo, explicación sencilla del contenido para el docente, actividades y recursos/evaluación."
     )
 
     started = time.perf_counter()
@@ -664,6 +696,27 @@ async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
     prompt_tok, comp_tok, total_tok = llm_infra.extract_tokens(result.get("raw"))
 
     doc_dict = parsed.model_dump(exclude={"assistant_message"})
+    # Ensure study_plan_doc always carries the ERCA table rows even if the model left table_rows empty
+    if doc_dict.get("document_kind") == "study_plan_doc" and not (doc_dict.get("table_rows") or []):
+        current_plan = state.get("current_plan") or {}
+        derived_rows = []
+        for phase in current_plan.get("phases") or []:
+            if not isinstance(phase, dict):
+                continue
+            mins = phase.get("duration_minutes") or 15
+            expl = str(phase.get("teacher_explanation") or "").strip()
+            dev = str(phase.get("development") or "").strip()
+            combined = "\n".join(p for p in [f"Explicación docente: {expl}" if expl else "", dev] if p)
+            derived_rows.append(
+                {
+                    "phase_or_label": f"{phase.get('phase', 'Fase')} ({mins} min)",
+                    "objective": str(phase.get("objective") or ""),
+                    "content_and_explanation": combined,
+                    "resources_and_assessment": str(phase.get("resources") or ""),
+                }
+            )
+        doc_dict["table_rows"] = derived_rows
+
     for sec in doc_dict.get("sections") or []:
         if isinstance(sec, dict):
             sec["image_ids"] = [int(i) for i in (sec.get("image_ids") or []) if int(i) in valid_image_ids][:4]

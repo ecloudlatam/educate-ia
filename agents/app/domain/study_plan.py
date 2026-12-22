@@ -98,12 +98,23 @@ class ErcaPhase(BaseModel):
     phase: Literal["Experiencia", "Reflexión", "Conceptualización", "Aplicación"]
     objective: str = Field(description="Objetivo concreto de esta fase en una oración clara, sin viñetas ni íconos.")
     duration_minutes: int = Field(default=15, ge=5, le=180)
+    teacher_explanation: str = Field(
+        default="",
+        description=(
+            "Explicación sencilla y práctica de cómo el docente debe presentar o explicar el contenido real del tema "
+            "en esta fase, usando ejemplos claros y comprensibles."
+        ),
+    )
     development: str = Field(
         default="",
         description=(
-            "Desarrollo metodológico de la fase redactado como un párrafo escrito formal y fluido, "
-            "sin viñetas, sin guiones, sin íconos y sin mencionar números de página ni origen del texto."
+            "Desarrollo de actividades paso a paso en clase para esta fase, redactado en español claro y formal, "
+            "sin íconos ni referencias a números de página."
         ),
+    )
+    resources: str = Field(
+        default="",
+        description="Recursos didácticos o materiales necesarios para esta fase (ej. pizarra, texto base, tarjetas).",
     )
     activities: list[str] = Field(default_factory=list, description="Opcional; dejar vacío cuando se redacta en prosa.")
 
@@ -127,6 +138,18 @@ class ErcaStudyPlanOutput(BaseModel):
             "Nota breve de cierre (1 oración) invitando al docente a revisar la planificación y "
             "pedir ajustes si lo desea, sin íconos ni viñetas."
         )
+    )
+
+
+class StudyDocumentTableRow(BaseModel):
+    phase_or_label: str = Field(description="Columna 1: Fase ERCA con duración o bloque del plan (ej. 'Experiencia (15 min)').")
+    objective: str = Field(description="Columna 2: Objetivo pedagógico concreto de esa fase o bloque.")
+    content_and_explanation: str = Field(
+        description="Columna 3: Explicación sencilla del contenido del tema para el docente y actividades guiadas."
+    )
+    resources_and_assessment: str = Field(
+        default="",
+        description="Columna 4: Recursos didácticos, evidencias o criterio de evaluación.",
     )
 
 
@@ -156,26 +179,34 @@ class StudyDocumentSection(BaseModel):
 
 class StudyDocumentOutput(BaseModel):
     document_kind: Literal["exam", "worksheet", "study_guide", "study_plan_doc"] = Field(
-        default="exam",
-        description="Tipo de documento imprimible generado.",
+        default="study_plan_doc",
+        description="Tipo de documento Word (.docx) generado.",
     )
-    title: str = Field(description="Título formal del documento listo para imprimir.")
+    title: str = Field(description="Título formal del documento listo para Word (.docx).")
     subtitle: str = Field(default="", description="Subtítulo breve o tema específico.")
     subject_area: str = Field(description="Asignatura y núcleo temático.")
     estimated_duration: str = Field(default="45 minutos", description="Tiempo estimado de aplicación.")
     general_instructions: str = Field(
-        description="Indicaciones generales claras para el estudiante al inicio de la hoja."
+        description="Objetivo general o indicaciones claras al inicio del documento."
+    )
+    table_rows: list[StudyDocumentTableRow] = Field(
+        default_factory=list,
+        description=(
+            "Filas de la matriz/cuadrícula estructurada (obligatorio con las 4 fases ERCA cuando "
+            "document_kind='study_plan_doc'; opcional como tabla de especificaciones en talleres o pruebas)."
+        ),
     )
     sections: list[StudyDocumentSection] = Field(
-        description="Secciones ordenadas del documento imprimible con actividades, preguntas o contenidos."
+        default_factory=list,
+        description="Secciones adicionales del documento (lecturas, actividades, preguntas o evaluación).",
     )
     teacher_notes: str = Field(
         default="",
-        description="Criterios breves de evaluación o recomendaciones de aplicación para el docente.",
+        description="Criterios breves de evaluación o recomendaciones didácticas para el docente.",
     )
     assistant_message: str = Field(
         description=(
-            "Mensaje breve en español confirmando que el documento quedó listo para descargar en PDF o Word "
+            "Mensaje breve en español confirmando que el documento Word (.docx) quedó listo para descargar "
             "y ofreciendo ajustarlo si el docente lo requiere."
         )
     )

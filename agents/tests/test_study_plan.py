@@ -11,6 +11,7 @@ from app.domain.study_plan import (
     ScopeSummaryOutput,
     StudyDocumentOutput,
     StudyDocumentSection,
+    StudyDocumentTableRow,
     StudyPlanOverviewRequest,
     StudyPlanTurnRequest,
     TurnIntentOutput,
@@ -117,14 +118,26 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                         assistant_message="Indícame si deseas ajustar alguna fase de la planificación.",
                     )
                 elif schema_cls is StudyDocumentOutput:
-                    is_plan_doc = "study_plan_doc" in prompt_lower
+                    is_plan_doc = "tipo de documento solicitado: study_plan_doc" in prompt_lower
                     parsed = StudyDocumentOutput(
                         document_kind="study_plan_doc" if is_plan_doc else "exam",
-                        title="Plan ERCA Imprimible: El Ciclo del Agua" if is_plan_doc else "Evaluación escrita: El Ciclo del Agua",
+                        title="Plan ERCA Word: El Ciclo del Agua" if is_plan_doc else "Evaluación escrita: El Ciclo del Agua",
                         subtitle="Unidad 1 · Ciencias Naturales",
                         subject_area="Ciencias Naturales",
                         estimated_duration="40 minutos",
                         general_instructions="Lee cada consigna con atención y responde con claridad.",
+                        table_rows=(
+                            [
+                                StudyDocumentTableRow(
+                                    phase_or_label="Experiencia (20 min)",
+                                    objective="Activar saberes previos sobre el agua.",
+                                    content_and_explanation="Explicar con ejemplos cotidianos de lluvia y vapor, seguido de experimento grupal.",
+                                    resources_and_assessment="Vaso frío, agua tibia, observación directa.",
+                                )
+                            ]
+                            if is_plan_doc
+                            else []
+                        ),
                         sections=[
                             StudyDocumentSection(
                                 heading="Parte I · Comprensión conceptual",
@@ -279,6 +292,7 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(t_doc_plan["document_updated"])
         self.assertEqual(t_doc_plan["generated_document"]["document_kind"], "study_plan_doc")
+        self.assertGreaterEqual(len(t_doc_plan["generated_document"]["table_rows"]), 1)
 
         # 7. User requests a printable exam document -> dedicated generate_document node runs and filters image IDs
         t5 = await study_plan_api.run_study_plan_turn(
@@ -302,4 +316,4 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(t5["plan_updated"])
         self.assertEqual(t5["generated_document"]["document_kind"], "exam")
         self.assertEqual(t5["generated_document"]["sections"][0]["image_ids"], [42])
-        self.assertIn("DOCUMENTO GENERADO", t5["assistant_message"])
+        self.assertIn("DOCUMENTO WORD GENERADO", t5["assistant_message"])

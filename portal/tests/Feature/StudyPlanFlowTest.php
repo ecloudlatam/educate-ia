@@ -113,12 +113,18 @@ class StudyPlanFlowTest extends TestCase
                     'plan_updated' => false,
                     'document_updated' => true,
                     'generated_document' => [
-                        'document_kind' => 'exam',
-                        'title' => 'Evaluación: La Célula',
+                        'document_kind' => 'study_plan_doc',
+                        'title' => 'Plan ERCA: La Célula',
                         'subtitle' => 'Unidad 1 · Biología',
                         'subject_area' => 'Biología',
-                        'estimated_duration' => '40 minutos',
-                        'general_instructions' => 'Lee con atención cada pregunta.',
+                        'estimated_duration' => '90 minutos',
+                        'general_instructions' => 'Comprender la función celular con ejemplos cotidianos.',
+                        'table_rows' => [[
+                            'phase_or_label' => 'Experiencia (15 min)',
+                            'objective' => 'Activar saberes previos sobre los seres vivos.',
+                            'content_and_explanation' => 'Explicar con ejemplos sencillos cómo las células trabajan como una fábrica.',
+                            'resources_and_assessment' => 'Pizarra y diálogo guiado.',
+                        ]],
                         'sections' => [[
                             'heading' => 'Parte I · Preguntas',
                             'instructions' => 'Responde brevemente.',
@@ -129,7 +135,7 @@ class StudyPlanFlowTest extends TestCase
                         ]],
                         'teacher_notes' => 'Valor: 10 puntos.',
                     ],
-                    'assistant_message' => 'DOCUMENTO GENERADO (Evaluación imprimible): Evaluación: La Célula',
+                    'assistant_message' => 'DOCUMENTO WORD GENERADO (Plan de estudio ERCA): Plan ERCA: La Célula',
                     'consumption_logs' => [],
                     'total_tokens' => 190,
                 ], 200),
@@ -172,20 +178,28 @@ class StudyPlanFlowTest extends TestCase
 
         $docMessage = $plan->messages()->reorder('id', 'desc')->firstOrFail();
         $this->assertTrue((bool) ($docMessage->meta['document_updated'] ?? false));
-        $this->assertSame('Evaluación: La Célula', $docMessage->meta['document']['title'] ?? null);
-
-        $this->get(route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMessage->id]))
-            ->assertOk()
-            ->assertHeader('Content-Type', 'application/pdf');
-
-        $this->get(route('library.study-plan.document.pdf', ['plan' => $plan->id, 'message' => $docMessage->id, 'answers' => 1]))
-            ->assertOk()
-            ->assertHeader('Content-Type', 'application/pdf');
+        $this->assertSame('Plan ERCA: La Célula', $docMessage->meta['document']['title'] ?? null);
 
         $docxResp = $this->get(route('library.study-plan.document.docx', ['plan' => $plan->id, 'message' => $docMessage->id]))
             ->assertOk()
             ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-        $this->assertStringStartsWith('PK', $docxResp->getContent());
+        $docxBytes = $docxResp->getContent();
+        $this->assertStringStartsWith('PK', $docxBytes);
+
+        // Verify the generated Word file contains valid OOXML tables (<w:tbl>) with the ERCA grid
+        $tmpDocx = tempnam(sys_get_temp_dir(), 'verify_docx_');
+        file_put_contents($tmpDocx, $docxBytes);
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($tmpDocx) === true);
+        $xml = (string) $zip->getFromName('word/document.xml');
+        $zip->close();
+        @unlink($tmpDocx);
+
+        $dom = new \DOMDocument;
+        $this->assertTrue($dom->loadXML($xml));
+        $this->assertStringContainsString('<w:tbl>', $xml);
+        $this->assertStringContainsString('Matriz de Planificación Metodológica ERCA', $xml);
+        $this->assertStringContainsString('Experiencia (15 min)', $xml);
 
         // Another institution's user must not download this study plan's document
         $otherInst = Institution::create(['name' => 'Otro Colegio']);
