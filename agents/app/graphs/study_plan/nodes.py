@@ -26,6 +26,7 @@ from app.graphs.study_plan.prompts import (
     SCOPE_SUMMARY_SYSTEM_PROMPT,
 )
 from app.infrastructure import llm as llm_infra
+from app.infrastructure import typesafe_gate
 
 
 def _format_sections_catalog(sections: list[dict[str, Any]]) -> str:
@@ -328,6 +329,93 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
     return updates
 
 
+async def safety_confidence_gate(state: StudyPlanGraphState) -> dict[str, Any]:
+    """Tool-call safety gate + Using confidence (TypeSafe AI / Jev) antes de ejecutar nodos con cambio de estado."""
+    proposed_intent = str(state.get("intent") or "question")
+    run_id = llm_infra.current_run_id() or state.get("langsmith_run_id")
+
+    # Si ya es una pregunta aclaratoria, no hace falta bloquear ni gastar llamada extra
+    if proposed_intent == "question":
+        return {
+            "gate_decision": "run",
+            "gate_confidence": 1.0,
+            "intent_confidence": 1.0,
+            "gate_reason": "Turno de aclaración (sin mutación de estado).",
+        }
+
+    evaluation = await typesafe_gate.evaluate_turn_gate(
+        stage=str(state.get("stage") or "awaiting_scope"),
+        book_title=str(state.get("book_title") or ""),
+        proposed_intent=proposed_intent,
+        user_message=str(state.get("user_message") or ""),
+        has_scope_summary=bool(state.get("scope_summary")),
+        has_current_plan=bool(state.get("current_plan")),
+        history=state.get("history") or [],
+    )
+    if evaluation is None:
+        return {
+            "gate_decision": "run",
+            "gate_confidence": None,
+            "intent_confidence": None,
+            "gate_reason": "TypeSafe AI no configurado; se aplica enrutamiento local.",
+        }
+
+    updates: dict[str, Any] = {
+        "intent": evaluation.effective_intent,
+        "gate_decision": evaluation.gate_decision,
+        "gate_confidence": evaluation.gate_confidence,
+        "intent_confidence": evaluation.intent_confidence,
+        "gate_reason": evaluation.reason,
+        "total_tokens": int(state.get("total_tokens") or 0) + evaluation.total_tokens,
+        "traces": [
+            {
+                "node": "safety_confidence_gate",
+                "label": "TypeSafe AI · Safety Gate & Confidence",
+                "status": "succeeded",
+                "gate_decision": evaluation.gate_decision,
+                "gate_confidence": round(evaluation.gate_confidence, 4),
+                "intent_choice": evaluation.intent_choice,
+                "intent_confidence": round(evaluation.intent_confidence, 4),
+                "effective_intent": evaluation.effective_intent,
+                "tokens": evaluation.total_tokens,
+                "langsmith_run_id": run_id,
+            }
+        ],
+        "consumption_logs": [
+            {
+                "provider": "typesafe",
+                "model": evaluation.model,
+                "extracted_type": "LangGraph · TypeSafe AI (Safety Gate + Confidence)",
+                "request_payload": {
+                    "langsmith_run_id": run_id,
+                    "node": "safety_confidence_gate",
+                    "proposed_intent": proposed_intent,
+                },
+                "response_payload": {
+                    "langsmith_run_id": run_id,
+                    "request_id": evaluation.request_id,
+                    "gate_decision": evaluation.gate_decision,
+                    "gate_confidence": round(evaluation.gate_confidence, 4),
+                    "intent_choice": evaluation.intent_choice,
+                    "intent_confidence": round(evaluation.intent_confidence, 4),
+                    "effective_intent": evaluation.effective_intent,
+                    "reason": evaluation.reason,
+                },
+                "prompt_tokens": evaluation.prompt_tokens,
+                "completion_tokens": evaluation.completion_tokens,
+                "total_tokens": evaluation.total_tokens,
+                "duration_ms": evaluation.duration_ms,
+                "status": "succeeded",
+            }
+        ],
+    }
+
+    if evaluation.effective_intent != proposed_intent:
+        updates["action"] = "reply"
+
+    return updates
+
+
 def route_after_classify(state: StudyPlanGraphState) -> str:
     intent = state.get("intent") or "question"
     if intent == "select_scope":
@@ -451,7 +539,9 @@ def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = ""
         name = str(phase.get("phase") or "").strip()
         mins = phase.get("duration_minutes") or 15
         objective = str(phase.get("objective") or "").strip()
+        script = str(phase.get("teacher_script") or "").strip()
         explanation = str(phase.get("teacher_explanation") or "").strip()
+        example = str(phase.get("worked_example") or "").strip()
         development = str(phase.get("development") or "").strip()
         resources = str(phase.get("resources") or "").strip()
         if not development:
@@ -461,10 +551,14 @@ def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = ""
         body_parts = []
         if objective:
             body_parts.append(f"Objetivo: {objective}")
+        if script:
+            body_parts.append(f"Guion para el docente (listo para leer): {script}")
         if explanation:
-            body_parts.append(f"Cómo explicarlo: {explanation}")
+            body_parts.append(f"Explicación del contenido: {explanation}")
+        if example:
+            body_parts.append(f"Ejemplo / ejercicio resuelto: {example}")
         if development:
-            body_parts.append(f"Actividades: {development}")
+            body_parts.append(f"Actividades en clase: {development}")
         if resources:
             body_parts.append(f"Recursos: {resources}")
         sections.append(f"{name} ({mins} minutos)\n" + "\n".join(body_parts))
@@ -495,10 +589,12 @@ async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
         "Metodología: ERCA (Experiencia, Reflexión, Conceptualización, Aplicación).\n\n"
         f"RESUMEN VALIDADO POR EL DOCENTE:\n{state.get('scope_summary')}\n\n"
         f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
-        "Redacta el plan de estudio como un documento escrito limpio en párrafos fluidos, "
-        "con las 4 fases ERCA en orden exacto (Experiencia, Reflexión, Conceptualización, Aplicación). "
-        "No uses viñetas, guiones, íconos ni emojis. No menciones números de página, capítulos ni de dónde se extrae la información, "
-        "y no incluyas sección de evidencia."
+        "Redacta el plan de estudio ERCA COMPLETO Y MASTICADO con las 4 fases en orden exacto "
+        "(Experiencia, Reflexión, Conceptualización, Aplicación) siguiendo un mismo hilo conductor de principio a fin. "
+        "En cada fase escribe el guion textual listo para que el docente lo diga/lea en clase (`teacher_script`), "
+        "la explicación sencilla del concepto (`teacher_explanation`), un ejemplo o ejercicio completamente resuelto "
+        "paso a paso (`worked_example`), las actividades (`development`) y los recursos (`resources`). "
+        "No uses emojis ni menciones números de página."
     )
 
     started = time.perf_counter()
@@ -561,8 +657,9 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
         f"PLAN ERCA ACTUAL (JSON):\n{json.dumps(state.get('current_plan') or {}, ensure_ascii=False)}\n\n"
         f"REFUTACIÓN / AJUSTE PEDIDO POR EL DOCENTE:\n{state.get('feedback') or state.get('user_message')}\n\n"
         f"CONTENIDO ACADÉMICO BASE:\n{excerpt}\n\n"
-        "Aplica fielmente los cambios solicitados manteniendo las 4 fases ERCA redactadas en párrafos escritos limpios, "
-        "sin viñetas, sin íconos, sin mencionar números de página y sin apartado de evidencia."
+        "Aplica fielmente los cambios solicitados manteniendo las 4 fases ERCA completas y masticadas para el docente "
+        "(con guion listo para leer, explicación sencilla, ejemplo/ejercicio resuelto paso a paso, actividades y recursos), "
+        "sin emojis ni referencias a números de página."
     )
 
     started = time.perf_counter()
@@ -704,15 +801,35 @@ async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
             if not isinstance(phase, dict):
                 continue
             mins = phase.get("duration_minutes") or 15
+            script = str(phase.get("teacher_script") or "").strip()
             expl = str(phase.get("teacher_explanation") or "").strip()
+            example = str(phase.get("worked_example") or "").strip()
             dev = str(phase.get("development") or "").strip()
-            combined = "\n".join(p for p in [f"Explicación docente: {expl}" if expl else "", dev] if p)
+            res = phase.get("resources")
+            res_str = ", ".join(str(x) for x in res) if isinstance(res, list) else str(res or "").strip()
+            col3 = "\n".join(
+                p
+                for p in [
+                    f"Guion docente: {script}" if script else "",
+                    f"Explicación: {expl}" if expl else "",
+                    f"Actividades: {dev}" if dev else "",
+                ]
+                if p
+            )
+            col4 = "\n".join(
+                p
+                for p in [
+                    f"Ejemplo resuelto: {example}" if example else "",
+                    f"Recursos: {res_str}" if res_str else "",
+                ]
+                if p
+            )
             derived_rows.append(
                 {
                     "phase_or_label": f"{phase.get('phase', 'Fase')} ({mins} min)",
                     "objective": str(phase.get("objective") or ""),
-                    "content_and_explanation": combined,
-                    "resources_and_assessment": str(phase.get("resources") or ""),
+                    "content_and_explanation": col3,
+                    "resources_and_assessment": col4,
                 }
             )
         doc_dict["table_rows"] = derived_rows

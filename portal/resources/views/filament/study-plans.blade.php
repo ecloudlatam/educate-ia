@@ -354,7 +354,7 @@
                                         <tr style="background:#0f766e;color:#ffffff;text-align:left;">
                                             <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Fase</th>
                                             <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Objetivo</th>
-                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Cómo explicarlo y actividades</th>
+                                            <th style="padding:0.45rem 0.55rem;border-bottom:1px solid #0f766e;">Guion, ejemplo resuelto y actividades</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -369,8 +369,14 @@
                                                 </td>
                                                 <td style="padding:0.5rem 0.55rem;">{{ $phase['objective'] ?? '' }}</td>
                                                 <td style="padding:0.5rem 0.55rem;">
+                                                    @if (! empty($phase['teacher_script']))
+                                                        <div style="margin-bottom:0.35rem;"><strong>Guion docente:</strong> {{ $phase['teacher_script'] }}</div>
+                                                    @endif
                                                     @if (! empty($phase['teacher_explanation']))
                                                         <div style="margin-bottom:0.35rem;"><strong>Explicación:</strong> {{ $phase['teacher_explanation'] }}</div>
+                                                    @endif
+                                                    @if (! empty($phase['worked_example']))
+                                                        <div style="margin-bottom:0.35rem;background:#f0fdfa;border-left:2px solid #0f766e;padding:0.3rem 0.45rem;"><strong>Ejemplo resuelto:</strong> {{ $phase['worked_example'] }}</div>
                                                     @endif
                                                     @if ($devText !== '')
                                                         <div>{{ $devText }}</div>

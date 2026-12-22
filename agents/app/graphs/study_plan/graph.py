@@ -22,6 +22,7 @@ from app.graphs.study_plan.nodes import (
     revise_erca_plan,
     route_after_classify,
     route_entry,
+    safety_confidence_gate,
     summarize_slice,
 )
 
@@ -31,6 +32,7 @@ def build_study_plan_graph(checkpointer: Any | None = None):
 
     builder.add_node("generate_book_overview", generate_book_overview)
     builder.add_node("classify_turn", classify_turn)
+    builder.add_node("safety_confidence_gate", safety_confidence_gate)
     builder.add_node("request_scope_chunks", request_scope_chunks)
     builder.add_node("summarize_slice", summarize_slice)
     builder.add_node("generate_erca_plan", generate_erca_plan)
@@ -47,8 +49,9 @@ def build_study_plan_graph(checkpointer: Any | None = None):
             "classify_turn": "classify_turn",
         },
     )
+    builder.add_edge("classify_turn", "safety_confidence_gate")
     builder.add_conditional_edges(
-        "classify_turn",
+        "safety_confidence_gate",
         route_after_classify,
         {
             "request_scope_chunks": "request_scope_chunks",

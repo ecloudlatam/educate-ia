@@ -4,6 +4,7 @@ uvicorn>=0.34,<1
 langgraph>=0.3,<2
 langgraph-checkpoint-postgres>=2.0,<4
 psycopg[binary,pool]>=3.2,<4
-langchain-core>=0.3,<2
+langchain-core>=1.8,<2
 langchain-google-genai>=2.1,<5
+langchain-typesafe==0.1.0
 langsmith>=0.3,<1

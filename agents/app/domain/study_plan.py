@@ -98,11 +98,24 @@ class ErcaPhase(BaseModel):
     phase: Literal["Experiencia", "Reflexión", "Conceptualización", "Aplicación"]
     objective: str = Field(description="Objetivo concreto de esta fase en una oración clara, sin viñetas ni íconos.")
     duration_minutes: int = Field(default=15, ge=5, le=180)
+    teacher_script: str = Field(
+        default="",
+        description=(
+            "Guion textual completo y sencillo listo para que el docente lo lea o diga directamente en clase "
+            "para explicar el tema con claridad y apropiarse del contenido."
+        ),
+    )
     teacher_explanation: str = Field(
         default="",
         description=(
-            "Explicación sencilla y práctica de cómo el docente debe presentar o explicar el contenido real del tema "
-            "en esta fase, usando ejemplos claros y comprensibles."
+            "Explicación conceptual clara y amena del tema central de esta fase para que el docente domine el contenido."
+        ),
+    )
+    worked_example: str = Field(
+        default="",
+        description=(
+            "Ejemplo real o ejercicio completamente resuelto paso a paso (todo masticado y listo para usar en pizarra "
+            "o lectura guiada, ej. un amorfino completo analizado o una operación resuelta paso a paso) conectado con el hilo del tema."
         ),
     )
     development: str = Field(
@@ -145,11 +158,17 @@ class StudyDocumentTableRow(BaseModel):
     phase_or_label: str = Field(description="Columna 1: Fase ERCA con duración o bloque del plan (ej. 'Experiencia (15 min)').")
     objective: str = Field(description="Columna 2: Objetivo pedagógico concreto de esa fase o bloque.")
     content_and_explanation: str = Field(
-        description="Columna 3: Explicación sencilla del contenido del tema para el docente y actividades guiadas."
+        description=(
+            "Columna 3: Guion listo para que el docente explique el tema con palabras sencillas y "
+            "desarrollo paso a paso de la actividad en clase."
+        )
     )
     resources_and_assessment: str = Field(
         default="",
-        description="Columna 4: Recursos didácticos, evidencias o criterio de evaluación.",
+        description=(
+            "Columna 4: Ejemplo o ejercicio ya resuelto paso a paso (todo listo para clase), "
+            "recursos didácticos y criterio de evaluación."
+        ),
     )
 
 
@@ -270,6 +289,10 @@ class StudyPlanGraphState(TypedDict, total=False):
     langsmith_run_id: str | None
     intent: str | None
     document_kind: str | None
+    gate_decision: str | None
+    gate_confidence: float | None
+    intent_confidence: float | None
+    gate_reason: str | None
     feedback: str
     action: Literal["reply", "fetch_scope"]
     assistant_message: str

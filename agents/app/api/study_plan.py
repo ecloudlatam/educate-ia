@@ -156,6 +156,8 @@ async def run_study_plan_turn(payload: StudyPlanTurnRequest) -> dict[str, Any]:
         **get_langsmith_settings(),
         "action": final_state.get("action", "reply"),
         "intent": final_state.get("intent"),
+        "gate_decision": final_state.get("gate_decision"),
+        "intent_confidence": final_state.get("intent_confidence"),
         "stage": final_state.get("stage", payload.stage),
         "page_start": final_state.get("page_start"),
         "page_end": final_state.get("page_end"),

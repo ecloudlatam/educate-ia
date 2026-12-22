@@ -47,3 +47,18 @@ def get_langsmith_settings() -> dict[str, str | bool]:
 def get_database_url() -> str | None:
     raw = (os.getenv("DATABASE_URL") or os.getenv("DB_URL") or "").strip()
     return raw or None
+
+
+def get_typesafe_settings() -> dict[str, str | float | bool]:
+    api_key = (os.getenv("TYPESAFE_API_KEY") or "").strip()
+    raw_threshold = (os.getenv("TYPESAFE_CONFIDENCE_THRESHOLD") or "0.75").strip()
+    try:
+        threshold = max(0.0, min(1.0, float(raw_threshold)))
+    except ValueError:
+        threshold = 0.75
+    return {
+        "enabled": bool(api_key),
+        "api_key": api_key,
+        "confidence_threshold": threshold,
+        "model": (os.getenv("TYPESAFE_MODEL") or "").strip(),
+    }

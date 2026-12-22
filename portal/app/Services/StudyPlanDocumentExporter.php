@@ -141,9 +141,9 @@ class StudyPlanDocumentExporter
             }
             if ($gridRows !== []) {
                 $body[] = $this->table(
-                    headers: ['Fase / Tiempo', 'Objetivo', 'Explicación del tema y actividades', 'Recursos / Evaluación'],
+                    headers: ['Fase / Tiempo', 'Objetivo', 'Guion docente y desarrollo en clase', 'Ejemplo resuelto y recursos'],
                     rows: $gridRows,
-                    colWidths: [1550, 2150, 3988, 1950],
+                    colWidths: [1450, 1950, 3538, 2700],
                     labelCols: [0],
                 );
             }

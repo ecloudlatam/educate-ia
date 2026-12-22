@@ -25,6 +25,7 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         expected = {
             "generate_book_overview",
             "classify_turn",
+            "safety_confidence_gate",
             "request_scope_chunks",
             "summarize_slice",
             "generate_erca_plan",
@@ -89,11 +90,15 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                                 phase="Experiencia",
                                 objective="Activar los conocimientos previos del estudiante sobre los estados del agua.",
                                 duration_minutes=20,
+                                teacher_script="Buenos días, hoy descubriremos cómo el agua viaja desde los ríos hasta las nubes.",
+                                teacher_explanation="El ciclo del agua describe el movimiento continuo del agua en la naturaleza.",
+                                worked_example="Ejemplo resuelto: al hervir agua en casa, el vapor sube (evaporación) y en la tapa fría forma gotitas (condensación).",
                                 development=(
                                     "Los estudiantes realizan un experimento grupal con vapor de agua y un vaso frío para observar la condensación."
                                     if is_rev
                                     else "Los estudiantes comparten situaciones cotidianas relacionadas con la lluvia y el rocío."
                                 ),
+                                resources="Vaso frío, agua tibia y pizarra.",
                             ),
                             ErcaPhase(
                                 phase="Reflexión",
@@ -226,6 +231,8 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("evaporación y condensación", t3["scope_summary"].lower())
         self.assertEqual(len(t3["plan_json"]["phases"]), 4)
         self.assertIn("PLAN DE ESTUDIO:", t3["assistant_message"])
+        self.assertIn("Guion para el docente (listo para leer):", t3["assistant_message"])
+        self.assertIn("Ejemplo / ejercicio resuelto:", t3["assistant_message"])
         self.assertIn("Experiencia (20 minutos)", t3["assistant_message"])
         self.assertIn("Aplicación (25 minutos)", t3["assistant_message"])
         self.assertNotIn("•", t3["assistant_message"])
@@ -317,3 +324,113 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t5["generated_document"]["document_kind"], "exam")
         self.assertEqual(t5["generated_document"]["sections"][0]["image_ids"], [42])
         self.assertIn("DOCUMENTO WORD GENERADO", t5["assistant_message"])
+
+    @patch("app.infrastructure.typesafe_gate.build_classifier")
+    @patch("app.infrastructure.llm.build_llm")
+    async def test_typesafe_safety_gate_blocks_low_confidence_and_refuse_and_allows_high_confidence_run(
+        self, build_llm, build_classifier
+    ):
+        from langchain_typesafe import ChoiceAnswer, ClassifierResponse
+
+        def make_structured_mock(schema_cls, include_raw=True):
+            runner = MagicMock()
+            raw_msg = MagicMock()
+            raw_msg.usage_metadata = {"input_tokens": 50, "output_tokens": 25, "total_tokens": 75}
+
+            async def _fake_ainvoke(messages):
+                if schema_cls is TurnIntentOutput:
+                    # LLM proposes revise_plan even for an ambiguous message
+                    parsed = TurnIntentOutput(intent="revise_plan", feedback="hmm no se")
+                elif schema_cls is ErcaStudyPlanOutput:
+                    parsed = ErcaStudyPlanOutput(
+                        title="Plan Revisado",
+                        methodology="ERCA",
+                        subject_area="Lengua",
+                        estimated_duration="60 minutos",
+                        learning_objectives="Dominar los amorfinos.",
+                        phases=[
+                            ErcaPhase(phase="Experiencia", objective="Escuchar amorfinos", duration_minutes=15, teacher_script="Escuchemos este amorfino.", worked_example="Amorfino completo de ejemplo.", development="Lectura en voz alta."),
+                            ErcaPhase(phase="Reflexión", objective="Analizar rima", duration_minutes=15, development="Preguntas guía."),
+                            ErcaPhase(phase="Conceptualización", objective="Definir estructura", duration_minutes=15, development="Explicación en pizarra."),
+                            ErcaPhase(phase="Aplicación", objective="Crear un amorfino", duration_minutes=15, development="Práctica grupal."),
+                        ],
+                        assessment_strategy="Rúbrica de recitación.",
+                        assistant_message="¿Deseas exportar a Word?",
+                    )
+                else:
+                    raise AssertionError(f"Unexpected schema {schema_cls}")
+                return {"raw": raw_msg, "parsed": parsed}
+
+            runner.ainvoke = AsyncMock(side_effect=_fake_ainvoke)
+            return runner
+
+        fake_llm = MagicMock()
+        fake_llm.with_structured_output.side_effect = make_structured_mock
+        clarification_msg = MagicMock()
+        clarification_msg.content = "Aclaración segura: dime qué fase específica del amorfino deseas cambiar."
+        clarification_msg.usage_metadata = {"input_tokens": 40, "output_tokens": 20, "total_tokens": 60}
+        fake_llm.ainvoke = AsyncMock(return_value=clarification_msg)
+        build_llm.return_value = fake_llm
+
+        gate_responses = [
+            # 1) Low confidence (< 0.75) -> routes to answer_conversation (review/clarify, does NOT mutate plan!)
+            ClassifierResponse(
+                model="jev-1",
+                answers={
+                    "intent": ChoiceAnswer(type="choice", choice="revise_plan", probabilities={"revise_plan": 0.55, "question": 0.45}, confidence=0.46),
+                    "safety_gate": ChoiceAnswer(type="choice", choice="run", probabilities={"run": 0.6, "review": 0.4}, confidence=0.40),
+                },
+                usage={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35},
+            ),
+            # 2) Explicit refuse -> blocks mutation cleanly
+            ClassifierResponse(
+                model="jev-1",
+                answers={
+                    "intent": ChoiceAnswer(type="choice", choice="question", probabilities={"question": 0.92, "revise_plan": 0.08}, confidence=0.90),
+                    "safety_gate": ChoiceAnswer(type="choice", choice="refuse", probabilities={"refuse": 0.95, "run": 0.05}, confidence=0.92),
+                },
+                usage={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35},
+            ),
+            # 3) High confidence run -> executes revise_erca_plan
+            ClassifierResponse(
+                model="jev-1",
+                answers={
+                    "intent": ChoiceAnswer(type="choice", choice="revise_plan", probabilities={"revise_plan": 0.96, "question": 0.04}, confidence=0.95),
+                    "safety_gate": ChoiceAnswer(type="choice", choice="run", probabilities={"run": 0.97, "review": 0.03}, confidence=0.95),
+                },
+                usage={"input_tokens": 30, "output_tokens": 5, "total_tokens": 35},
+            ),
+        ]
+        fake_clf = MagicMock()
+        fake_clf.ainvoke = AsyncMock(side_effect=gate_responses)
+        build_classifier.return_value = fake_clf
+
+        base_req = dict(
+            material_id=1,
+            book_title="Lengua 6to",
+            stage="plan_generated",
+            page_count=40,
+            sections=[BookSectionInput(id=1, title="Amorfinos", page_start=1, page_end=10)],
+            page_start=1,
+            page_end=10,
+            scope_summary="Amorfinos de la costa ecuatoriana.",
+            slice_excerpt="Los amorfinos son coplas populares.",
+            current_plan={"title": "Plan Inicial", "phases": []},
+            thread_id="study-plan-gate-test",
+        )
+
+        with patch.dict("os.environ", {"TYPESAFE_API_KEY": "ts-test-key", "TYPESAFE_CONFIDENCE_THRESHOLD": "0.75"}):
+            r1 = await study_plan_api.run_study_plan_turn(StudyPlanTurnRequest(**base_req, user_message="hmm no estoy seguro"))
+            self.assertEqual(r1["intent"], "question")
+            self.assertFalse(r1["plan_updated"])
+            self.assertIn("Aclaración segura", r1["assistant_message"])
+
+            r2 = await study_plan_api.run_study_plan_turn(StudyPlanTurnRequest(**base_req, user_message="no cambies nada todavía"))
+            self.assertEqual(r2["gate_decision"], "refuse")
+            self.assertEqual(r2["intent"], "question")
+            self.assertFalse(r2["plan_updated"])
+
+            r3 = await study_plan_api.run_study_plan_turn(StudyPlanTurnRequest(**base_req, user_message="Cambia la experiencia por recitar un amorfino"))
+            self.assertEqual(r3["gate_decision"], "run")
+            self.assertTrue(r3["plan_updated"])
+            self.assertEqual(r3["plan_json"]["title"], "Plan Revisado")
