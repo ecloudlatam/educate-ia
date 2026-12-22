@@ -7,10 +7,12 @@ use App\Http\Integrations\Mineru\Requests\CreateBatchUploadRequest;
 use App\Http\Integrations\Mineru\Requests\DownloadZipRequest;
 use App\Http\Integrations\Mineru\Requests\GetBatchResultRequest;
 use App\Http\Integrations\Mineru\Requests\UploadPresignedFileRequest;
+use App\Jobs\UploadDocumentToMineru;
 use App\Services\DocumentIngestion;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Saloon\Http\Faking\MockClient;
 use Saloon\Http\Faking\MockResponse;
@@ -89,5 +91,55 @@ class DocumentIngestionTest extends TestCase
         $this->assertSame(1, $done['images_count']);
         $this->assertDatabaseHas('book_images', ['material_id' => $materialId, 'filename' => 'fig1.png']);
         $this->assertDatabaseHas('book_sections', ['material_id' => $materialId, 'title' => 'Álgebra']);
+    }
+
+    public function test_staged_upload_dispatches_job_uploads_async_and_cleans_temp_file(): void
+    {
+        Storage::fake('local');
+        Queue::fake();
+
+        $mock = new MockClient([
+            CreateBatchUploadRequest::class => MockResponse::make([
+                'code' => 0, 'msg' => 'ok',
+                'data' => ['batch_id' => 'batch-async-99', 'file_urls' => ['https://oss.mineru.test/put-99']],
+            ]),
+            UploadPresignedFileRequest::class => MockResponse::make('', 200),
+        ]);
+        $this->app->instance(MineruConnector::class, (new MineruConnector('mineru-test-key'))->withMockClient($mock));
+
+        $pdf = UploadedFile::fake()->createWithContent('libro-grande.pdf', "%PDF-1.4\n%%EOF");
+        $staged = app(DocumentIngestion::class)->stageUpload($pdf, ['tier' => 'vlm', 'extract_images' => true]);
+
+        $this->assertSame(DocumentIngestion::QUEUED_UPLOAD_STATE, $staged['parse_job']);
+        $this->assertTrue(Storage::disk('local')->exists($staged['pending_path']));
+
+        $tenant = (int) DB::table('institutions')->insertGetId(['name' => 'Inst']);
+        $user = \App\Models\User::factory()->create(['institution_id' => $tenant, 'role' => 'teacher']);
+        $materialId = (int) DB::table('materials')->insertGetId([
+            'institution_id' => $tenant,
+            'user_id' => $user->id,
+            'kind' => 'questions',
+            'title' => 'Libro Grande',
+            'body' => '',
+            'parse_job' => $staged['parse_job'],
+            'parse_options' => $staged['parse_options'],
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $job = new UploadDocumentToMineru(
+            materialId: $materialId,
+            storagePath: $staged['pending_path'],
+            originalName: $staged['original_name'],
+            tier: 'vlm',
+            extractImages: true,
+            userId: $user->id,
+            institutionId: $tenant,
+        );
+        $job->handle(app(DocumentIngestion::class));
+
+        $this->assertFalse(Storage::disk('local')->exists($staged['pending_path']));
+        $this->assertDatabaseHas('materials', ['id' => $materialId, 'parse_job' => 'batch-async-99']);
+        $this->assertDatabaseHas('api_consumptions', ['material_id' => $materialId, 'provider' => 'mineru']);
     }
 }

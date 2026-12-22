@@ -17,6 +17,8 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 class DocumentIngestion
 {
+    public const QUEUED_UPLOAD_STATE = 'queued:upload';
+
     public function __construct(
         private MineruConnector $mineru,
         private BookIndexer $indexer,
@@ -28,6 +30,142 @@ class DocumentIngestion
         $mock = $this->mineru->getMockClient();
 
         return $mock instanceof MockClient ? $request->withMockClient($mock)->send() : $request->send();
+    }
+
+    /**
+     * Valida y guarda un archivo en disco local para subirlo a MinerU en segundo plano (sin bloquear la petición HTTP).
+     * Los TXT se devuelven listos de inmediato sin pasar por MinerU.
+     *
+     * @param  array{tier?: string, extract_images?: bool}  $options
+     * @return array<string, mixed>
+     */
+    public function stageUpload(UploadedFile $file, array $options = []): array
+    {
+        if (! $file->isValid() || $file->getSize() > 150 * 1024 * 1024
+            || ! in_array($file->getMimeType(), ['text/plain', 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], true)) {
+            throw new \InvalidArgumentException('Archivo inválido');
+        }
+
+        if ($file->getMimeType() === 'text/plain') {
+            return [
+                'body' => '',
+                'document' => (string) $file->getContent(),
+                'parse_job' => null,
+                'parse_options' => json_encode([
+                    'tier' => 'local_txt',
+                    'extract_images' => false,
+                    'original_name' => $file->getClientOriginalName(),
+                ], JSON_THROW_ON_ERROR),
+            ];
+        }
+
+        $modelVersion = strtolower((string) ($options['tier'] ?? config('exam.mineru_model', 'vlm'))) === 'pipeline' ? 'pipeline' : 'vlm';
+        $extractImages = (bool) ($options['extract_images'] ?? true);
+        $ext = strtolower(pathinfo($file->getClientOriginalName(), PATHINFO_EXTENSION));
+        $ext = in_array($ext, ['pdf', 'docx'], true) ? $ext : 'pdf';
+        $pendingPath = 'pending-uploads/'.Str::uuid().'.'.$ext;
+
+        $realPath = $file->getRealPath();
+        $stream = $realPath && is_readable($realPath) ? fopen($realPath, 'rb') : null;
+        try {
+            if (is_resource($stream)) {
+                Storage::disk('local')->writeStream($pendingPath, $stream);
+            } else {
+                Storage::disk('local')->put($pendingPath, (string) $file->getContent());
+            }
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        return [
+            'body' => '',
+            'parse_job' => self::QUEUED_UPLOAD_STATE,
+            'pending_path' => $pendingPath,
+            'original_name' => $file->getClientOriginalName(),
+            'tier' => $modelVersion,
+            'extract_images' => $extractImages,
+            'parse_options' => json_encode([
+                'provider' => 'mineru',
+                'tier' => $modelVersion,
+                'extract_images' => $extractImages,
+                'original_name' => $file->getClientOriginalName(),
+                'pending_path' => $pendingPath,
+            ], JSON_THROW_ON_ERROR),
+        ];
+    }
+
+    /**
+     * Sube a MinerU un archivo previamente guardado en Storage::disk('local') (usado por el Job en cola).
+     *
+     * @param  array{material_id?: int|null, tier?: string, extract_images?: bool, group_id?: int|null, user_id?: int|null, institution_id?: int|null}  $options
+     * @return array{parse_job: string, parse_options: string}
+     */
+    public function uploadStoredFile(string $storagePath, string $originalName, array $options = []): array
+    {
+        if (! Storage::disk('local')->exists($storagePath)) {
+            throw new \RuntimeException('No se encontró el archivo pendiente de subida.');
+        }
+
+        $modelVersion = strtolower((string) ($options['tier'] ?? config('exam.mineru_model', 'vlm'))) === 'pipeline' ? 'pipeline' : 'vlm';
+        $extractImages = (bool) ($options['extract_images'] ?? true);
+        $language = (string) config('exam.mineru_language', 'latin');
+        $sizeBytes = (int) Storage::disk('local')->size($storagePath);
+
+        $startedAt = hrtime(true);
+        $batchRes = $this->mineru->send(new CreateBatchUploadRequest(
+            filename: $originalName,
+            modelVersion: $modelVersion,
+            language: $language,
+        ));
+
+        if (($batchRes->json('code') ?? -1) !== 0) {
+            throw new \RuntimeException('MinerU rechazó la subida: '.(string) ($batchRes->json('msg') ?? 'error'));
+        }
+        $batchId = (string) ($batchRes->json('data.batch_id') ?? '');
+        $uploadUrl = (string) ($batchRes->json('data.file_urls.0') ?? '');
+        if ($batchId === '' || $uploadUrl === '') {
+            throw new \RuntimeException('MinerU no devolvió batch_id o URL de subida.');
+        }
+
+        $stream = Storage::disk('local')->readStream($storagePath);
+        if (! is_resource($stream)) {
+            throw new \RuntimeException('No se pudo leer el archivo pendiente de subida.');
+        }
+        try {
+            $this->sendSolo(new UploadPresignedFileRequest($uploadUrl, $stream));
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        Storage::disk('local')->delete($storagePath);
+
+        $this->usageLogger->record([
+            'institution_id' => $options['institution_id'] ?? null,
+            'group_id' => $options['group_id'] ?? null,
+            'user_id' => $options['user_id'] ?? null,
+            'material_id' => $options['material_id'] ?? null,
+            'provider' => 'mineru',
+            'model' => $modelVersion,
+            'extracted_type' => $extractImages ? 'Subida PDF/DOCX a MinerU con figuras' : 'Subida PDF/DOCX a MinerU',
+            'request_payload' => ['filename' => $originalName, 'size_bytes' => $sizeBytes, 'model_version' => $modelVersion],
+            'response_payload' => ['batch_id' => $batchId],
+            'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
+            'status' => 'succeeded',
+        ]);
+
+        return [
+            'parse_job' => $batchId,
+            'parse_options' => json_encode([
+                'provider' => 'mineru',
+                'tier' => $modelVersion,
+                'extract_images' => $extractImages,
+                'original_name' => $originalName,
+            ], JSON_THROW_ON_ERROR),
+        ];
     }
 
     /**

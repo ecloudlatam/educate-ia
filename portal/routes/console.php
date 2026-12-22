@@ -143,6 +143,7 @@ Artisan::command('educa:documents', function () {
     $pending = DB::table('materials')
         ->where('kind', 'questions')
         ->whereNotNull('parse_job')
+        ->where('parse_job', '!=', \App\Services\DocumentIngestion::QUEUED_UPLOAD_STATE)
         ->orderBy('id')
         ->get();
 
@@ -156,9 +157,9 @@ Artisan::command('educa:documents', function () {
                     ->update([...$result, 'parse_job' => null, 'updated_at' => now()]);
             }
         } catch (Throwable $error) {
-            logger()->warning('Error al procesar documento en LlamaCloud', ['material' => $material->id, 'type' => $error::class]);
+            logger()->warning('Error al procesar documento en MinerU', ['material' => $material->id, 'type' => $error::class, 'message' => $error->getMessage()]);
         }
     }
-})->purpose('Completar extracciones pendientes de libros e imágenes en LlamaCloud');
+})->purpose('Completar extracciones pendientes de libros e imágenes en MinerU');
 
 Schedule::command('educa:documents')->everyMinute()->withoutOverlapping(10);

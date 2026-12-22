@@ -2,8 +2,10 @@
 
 namespace App\Filament\Pages;
 
+use App\Jobs\UploadDocumentToMineru;
 use App\Models\Material;
 use App\Services\BookIndexer;
+use App\Services\DocumentIngestion;
 use App\Services\ModulePermissions;
 use App\Services\Practices;
 use App\Services\QuestionGraph;
@@ -112,10 +114,17 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->sortable()
                 ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
                 ->description(function (Material $record) use ($isDocumentsOnly): string {
+                    if ($record->parse_job === DocumentIngestion::QUEUED_UPLOAD_STATE) {
+                        return 'Subiendo archivo a MinerU en segundo plano…';
+                    }
                     if ($record->parse_job) {
                         return 'Extrayendo e interpretando páginas…';
                     }
                     if ($isDocumentsOnly) {
+                        $opts = json_decode((string) $record->parse_options, true) ?: [];
+                        if (! empty($opts['upload_error'])) {
+                            return (string) $opts['upload_error'];
+                        }
                         $meta = [];
                         if ($record->page_count > 0) {
                             $meta[] = $record->page_count.' págs. indexadas';
@@ -158,10 +167,18 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->label($isDocumentsOnly ? 'Estado del índice' : ($isGenerator ? 'Preguntas' : 'Estado'))
             ->badge()
             ->state(function (Material $record) use ($isDocumentsOnly, $isGenerator): string {
+                if ($record->parse_job === DocumentIngestion::QUEUED_UPLOAD_STATE) {
+                    return 'Subiendo…';
+                }
                 if ($record->parse_job) {
                     return 'Procesando…';
                 }
                 if ($isDocumentsOnly) {
+                    $opts = json_decode((string) $record->parse_options, true) ?: [];
+                    if (! empty($opts['upload_error'])) {
+                        return 'Error';
+                    }
+
                     return $record->page_count > 0 ? 'Indexado' : 'Sin índice';
                 }
                 if ($isGenerator) {
@@ -172,7 +189,16 @@ abstract class MaterialPage extends AcademicPage implements HasTable
 
                 return 'Listo';
             })
-            ->color(fn (Material $record): string => $record->parse_job || ($isDocumentsOnly && ! $record->page_count) ? 'warning' : 'success');
+            ->color(function (Material $record) use ($isDocumentsOnly): string {
+                if ($isDocumentsOnly) {
+                    $opts = json_decode((string) $record->parse_options, true) ?: [];
+                    if (! empty($opts['upload_error'])) {
+                        return 'danger';
+                    }
+                }
+
+                return $record->parse_job || ($isDocumentsOnly && ! $record->page_count) ? 'warning' : 'success';
+            });
 
         $columns[] = TextColumn::make('updated_at')
             ->label('Actualizado (EC)')
@@ -275,7 +301,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->label('Consultar progreso')
                     ->icon('heroicon-o-arrow-path')
                     ->color('warning')
-                    ->visible(fn (Material $record) => $isDocumentsOnly && filled($record->parse_job))
+                    ->visible(fn (Material $record) => $isDocumentsOnly && filled($record->parse_job) && $record->parse_job !== DocumentIngestion::QUEUED_UPLOAD_STATE)
                     ->action(fn (Material $record) => $this->refreshDocument((int) $record->id)),
 
                 Tables\Actions\Action::make('reindexSections')
@@ -321,6 +347,10 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->modalHeading('¿Eliminar elemento de la biblioteca?')
                     ->modalDescription('Se borrará este elemento junto con sus secciones, fragmentos e imágenes indexadas si existen.')
                     ->action(function (Material $record): void {
+                        $opts = json_decode((string) $record->parse_options, true) ?: [];
+                        if (! empty($opts['pending_path'])) {
+                            Storage::disk('local')->delete((string) $opts['pending_path']);
+                        }
                         $imagePaths = DB::table('book_images')
                             ->where('material_id', $record->id)
                             ->pluck('storage_path')
@@ -406,25 +436,47 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         $library = $this->library();
                         $groupId = $library->resolveGroupId(null);
                         try {
-                            $result = app(Questionnaire::class)->upload($data['file'], [
+                            $staged = app(DocumentIngestion::class)->stageUpload($data['file'], [
                                 'tier' => $data['tier'] ?? 'vlm',
                                 'extract_images' => true,
-                                'group_id' => $groupId,
                             ]);
                         } catch (\Throwable $e) {
                             report($e);
-                            Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y la configuración del servicio de ingesta.')->send();
+                            Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y el tamaño máximo (150 MB).')->send();
 
                             return;
                         }
+                        $pendingPath = $staged['pending_path'] ?? null;
+                        $originalName = $staged['original_name'] ?? '';
+                        $tier = $staged['tier'] ?? 'vlm';
+                        $extractImages = (bool) ($staged['extract_images'] ?? true);
+                        unset($staged['pending_path'], $staged['original_name'], $staged['tier'], $staged['extract_images']);
+
                         $id = $this->saveMaterial([
                             'title' => $data['title'],
                             'group_id' => $groupId,
                             'usage_mode' => 'source_document',
-                            ...$result,
+                            ...$staged,
                         ]);
-                        if (empty($result['parse_job']) && ! empty($result['document'])) {
-                            app(BookIndexer::class)->indexPlainText($id, (string) $result['document']);
+
+                        if ($pendingPath !== null) {
+                            UploadDocumentToMineru::dispatch(
+                                materialId: $id,
+                                storagePath: $pendingPath,
+                                originalName: $originalName,
+                                tier: $tier,
+                                extractImages: $extractImages,
+                                groupId: $groupId,
+                                userId: auth()->id(),
+                                institutionId: auth()->user()?->institution_id,
+                            );
+                            Notification::make()->success()->title('Documento recibido. Se está subiendo y procesando en segundo plano.')->send();
+
+                            return;
+                        }
+
+                        if (! empty($staged['document'])) {
+                            app(BookIndexer::class)->indexPlainText($id, (string) $staged['document']);
                         }
                         Notification::make()->success()->title('Documento registrado en la biblioteca.')->send();
                     }),
@@ -724,7 +776,11 @@ abstract class MaterialPage extends AcademicPage implements HasTable
     public function refreshDocument(int $id): void
     {
         abort_unless(static::KIND === 'questions', 403);
-        $record = $this->records()->whereNotNull('parse_job')->where('id', $id)->firstOrFail();
+        $record = $this->records()
+            ->whereNotNull('parse_job')
+            ->where('parse_job', '!=', DocumentIngestion::QUEUED_UPLOAD_STATE)
+            ->where('id', $id)
+            ->firstOrFail();
         try {
             $result = app(Questionnaire::class)->result($record->parse_job, $record);
         } catch (\Throwable) {
