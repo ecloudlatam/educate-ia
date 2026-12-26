@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ $book->title }} · Biblioteca</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" crossorigin="anonymous">
     <style>
         *{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#18343b;font:16px/1.55 system-ui,sans-serif}
         header{background:#123c40;color:white;padding:1.25rem 5vw}h1{font-size:1.35rem;margin:.25rem 0 1rem}
@@ -30,6 +31,8 @@
         .reader-body tr:nth-child(even) td{background:#fafcfb}
         .reader-body td:empty{min-width:10rem;height:2.4rem}
         .reader-body img{max-width:100%;max-height:32rem;height:auto;border-radius:.6rem;border:1px solid #d8e4df;margin:.85rem 0;display:block;background:#fff}
+        .reader-body .math-inline .katex{font-size:1.02em}
+        .reader-body .math-display{display:block;overflow-x:auto;margin:1rem 0;text-align:center}
         .meta{color:#516874;font-size:.85rem;margin:.8rem 0}.muted{color:#60727a}summary{cursor:pointer}
         @media(max-width:760px){main{display:block}aside{position:static;max-height:36vh;margin-bottom:1rem}}
     </style>
@@ -100,5 +103,31 @@
         @endforelse
     </article>
 </main>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js" crossorigin="anonymous"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    function renderAllMath() {
+        if (!window.katex) return;
+        document.querySelectorAll('.math-inline[data-tex], .math-display[data-tex]').forEach(function (el) {
+            var tex = el.getAttribute('data-tex') || '';
+            var displayMode = el.classList.contains('math-display');
+            try {
+                window.katex.render(tex, el, {
+                    displayMode: displayMode,
+                    throwOnError: false,
+                    strict: 'ignore'
+                });
+            } catch (e) {
+                // Keep raw fallback text if rendering fails
+            }
+        });
+    }
+    if (window.katex) {
+        renderAllMath();
+    } else {
+        window.addEventListener('load', renderAllMath);
+    }
+});
+</script>
 </body>
 </html>

@@ -147,10 +147,120 @@ final class BookReader
             ) ?? $markdown;
         }
 
+        [$markdown, $mathPlaceholders] = $this->protectMath($markdown);
+
         $converted = (string) $this->markdownConverter()->convert($markdown)->getContent();
         $sanitized = $this->htmlSanitizer()->sanitize($converted);
+        $processed = $this->postProcessHtml($sanitized, $query);
 
-        return $this->postProcessHtml($sanitized, $query);
+        return $this->restoreMath($processed, $mathPlaceholders);
+    }
+
+    /**
+     * Protect LaTeX math spans from CommonMark/HtmlSanitizer corruption and normalize MinerU spacing quirks.
+     *
+     * @return array{0: string, 1: array<string, array{display: bool, tex: string, raw: string}>}
+     */
+    private function protectMath(string $markdown): array
+    {
+        $placeholders = [];
+        $nonce = bin2hex(random_bytes(4));
+        $counter = 0;
+
+        $store = function (string $tex, bool $display, string $raw) use (&$placeholders, &$counter, $nonce): string {
+            $token = 'MTH'.$nonce.'X'.$counter.'Z';
+            $counter++;
+            $placeholders[$token] = [
+                'display' => $display,
+                'tex' => $this->normalizeLatex($tex),
+                'raw' => $raw,
+            ];
+
+            return $token;
+        };
+
+        // 1. Display math: $$...$$
+        $markdown = preg_replace_callback(
+            '/(?<!\\\\)\$\$(.+?)(?<!\\\\)\$\$/su',
+            fn (array $m): string => $store($m[1], true, $m[0]),
+            $markdown,
+        ) ?? $markdown;
+
+        // 2. Display math: \[...\]
+        $markdown = preg_replace_callback(
+            '/(?<!\\\\)\\\\\[(.+?)(?<!\\\\)\\\\\]/su',
+            fn (array $m): string => $store($m[1], true, $m[0]),
+            $markdown,
+        ) ?? $markdown;
+
+        // 3. Inline math: \(...\)
+        $markdown = preg_replace_callback(
+            '/(?<!\\\\)\\\\\((.+?)(?<!\\\\)\\\\\)/su',
+            fn (array $m): string => $store($m[1], false, $m[0]),
+            $markdown,
+        ) ?? $markdown;
+
+        // 4. Inline math: $...$ (single paragraph, closing $ not immediately followed by a digit to avoid currency)
+        $markdown = preg_replace_callback(
+            '/(?<!\\\\)\$(?!\$)(?!\s)((?:(?!\n\s*\n)[^$])+?)(?<!\s)(?<!\\\\)\$(?!\$)(?![0-9])/u',
+            fn (array $m): string => $store($m[1], false, $m[0]),
+            $markdown,
+        ) ?? $markdown;
+
+        return [$markdown, $placeholders];
+    }
+
+    /**
+     * @param  array<string, array{display: bool, tex: string, raw: string}>  $placeholders
+     */
+    private function restoreMath(string $html, array $placeholders): string
+    {
+        if ($placeholders === []) {
+            return $html;
+        }
+
+        foreach ($placeholders as $token => $math) {
+            $texAttr = htmlspecialchars($math['tex'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $fallback = htmlspecialchars($math['raw'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+            if ($math['display']) {
+                $block = '<div class="math-display" data-tex="'.$texAttr.'">'.$fallback.'</div>';
+                $inlineBlock = '<span class="math-display" data-tex="'.$texAttr.'">'.$fallback.'</span>';
+                $html = str_replace(['<p>'.$token.'</p>', $token], [$block, $inlineBlock], $html);
+            } else {
+                $inline = '<span class="math-inline" data-tex="'.$texAttr.'">'.$fallback.'</span>';
+                $html = str_replace($token, $inline, $html);
+            }
+        }
+
+        return $html;
+    }
+
+    private function normalizeLatex(string $tex): string
+    {
+        $tex = trim($tex);
+
+        // MinerU often inserts a space between backslash and spacing punctuation (\ : -> \:)
+        $tex = preg_replace('/\\\\\s+([,:;!])/u', '\\\\$1', $tex) ?? $tex;
+
+        // Remove spaces between common LaTeX commands and their opening brace (\mathrm { m } -> \mathrm{m})
+        $tex = preg_replace('/(\\\\(?:mathrm|operatorname|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|text|textbf|textit|textrm|units?))\s+\{/u', '$1{', $tex) ?? $tex;
+
+        // Collapse spurious spaces between single ASCII letters inside \mathrm{...} and \operatorname{...} (e.g. \mathrm{ n m } -> \mathrm{nm})
+        $tex = preg_replace_callback(
+            '/(\\\\(?:mathrm|operatorname))\{([^}]+)\}/u',
+            function (array $m): string {
+                $inner = trim($m[2]);
+                if (preg_match('/^[A-Za-z](?:\s+[A-Za-z])+$/', $inner)) {
+                    $inner = preg_replace('/\s+/', '', $inner) ?? $inner;
+                }
+
+                return $m[1].'{'.$inner.'}';
+            },
+            $tex,
+        ) ?? $tex;
+
+        return $tex;
     }
 
     private function markdownConverter(): GithubFlavoredMarkdownConverter
