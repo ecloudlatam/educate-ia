@@ -20,6 +20,7 @@
         "saloonphp/saloon": "^4.5"
     },
     "require-dev": {
+        "archunit/archunit": "^1.0",
         "fakerphp/faker": "^1.23",
         "laravel/boost": "^2.11",
         "laravel/pail": "^1.2.5",
