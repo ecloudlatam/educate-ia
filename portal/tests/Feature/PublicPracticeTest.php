@@ -67,6 +67,26 @@ class PublicPracticeTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_duplicate_infractions_do_not_extend_the_six_second_window(): void
+    {
+        $this->freezeTime();
+        $teacher = $this->member($this->institution());
+        $url = (new Practices($teacher))->publish($this->exam($teacher), 1);
+        config(['exam.ecuador_key' => 'test']);
+        Http::preventStrayRequests();
+        Http::fake(['api.ecuadorapi.com/*' => Http::response(['data' => ['id' => '0100000000', 'full_name' => 'Participante demo']])]);
+        $attempt = $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->assertRedirect()->headers->get('Location');
+
+        $this->postJson($attempt.'/infraction', ['kind' => 'tab_switch'])
+            ->assertOk()->assertJsonPath('recorded', true)->assertJsonPath('strikes', 1);
+        $this->travel(6)->seconds();
+        $this->postJson($attempt.'/infraction', ['kind' => 'window_blur'])
+            ->assertOk()->assertJsonPath('recorded', false)->assertJsonPath('warning', 'tab_switch')->assertJsonPath('strikes', 1);
+        $this->travel(1)->seconds();
+        $this->postJson($attempt.'/infraction', ['kind' => 'window_blur'])
+            ->assertOk()->assertJsonPath('recorded', true)->assertJsonPath('strikes', 2);
+    }
+
     public function test_reusable_link_binds_independent_attempts_and_expires(): void
     {
         $this->freezeTime();
@@ -215,6 +235,12 @@ class PublicPracticeTest extends TestCase
             ->assertJsonPath('finished', true)
             ->assertJsonPath('suspended', true)
             ->assertJsonPath('strikes', 3);
+
+        // Simulate a cache miss so the suspension must be verified against SQL.
+        $tracker = app(\App\Services\ProctoringTracker::class);
+        $cache = app(\App\Proctoring\Application\Ports\IncidentCache::class);
+        $cache->write($tracker->linkIdentityKey($attempt->practice_link_id, $attempt->participant_id), [], 300);
+        $this->assertTrue($tracker->isSuspendedForLink($attempt->practice_link_id, $attempt->participant_id));
 
         // Same cédula cannot re-enter the suspended link, while another cédula can
         $this->post($url, ['cedula' => '0100000000', 'consent' => '1'])->assertSessionHasErrors('cedula');

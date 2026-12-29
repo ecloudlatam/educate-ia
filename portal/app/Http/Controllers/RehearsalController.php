@@ -4,61 +4,66 @@ namespace App\Http\Controllers;
 
 use App\Filament\Academic\Evaluations;
 use App\Filament\Pages\Workspace;
-use App\Services\OralSession;
-use App\Services\PracticeLink;
-use App\Services\Practices;
-use Illuminate\Http\Request;
+use App\Http\Requests\Teaching\TeachingRequest;
+use App\Teaching\Application\RehearsalDenied;
+use App\Teaching\Application\RehearseExam;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Response;
 
 class RehearsalController extends Controller
 {
-    private function exam(Request $request, int $exam): object
-    {
-        return (new Practices($request->user()))->exams()->where('exams.id', $exam)->firstOrFail();
-    }
+    public function __construct(private RehearseExam $rehearsal) {}
 
-    public function show(Request $request, int $exam)
+    public function show(TeachingRequest $request, int $exam): Response
     {
         $role = $request->user()->role;
         $page = $role === 'teacher' ? Workspace::class : Evaluations::class;
 
         return response()->view('rehearsal', [
-            'exam' => $this->exam($request, $exam),
+            'exam' => $this->rehearsal->exam($request->user(), $exam) ?? abort(404),
             'back' => $page::getUrl(panel: $role),
         ])->header('Cache-Control', 'private, no-store');
     }
 
-    public function voice(Request $request, int $exam)
+    public function voice(TeachingRequest $request, int $exam): JsonResponse
     {
-        $this->exam($request, $exam);
-
-        return $this->session($exam);
+        return $this->voiceResponse($this->rehearsal->voice($request->user(), $exam));
     }
 
-    public function demo(string $token)
+    public function demo(string $token): Response
     {
-        PracticeLink::active($token);
+        $exam = $this->rehearsal->demo($token, now()->timestamp);
+        if ($exam instanceof RehearsalDenied) {
+            $this->deny($exam);
+        }
 
         return response()->view('rehearsal', [
-            'demo' => true,
-            'exam' => (object) [
-                'title' => 'Prueba de llamada',
-                'syllabus' => 'Escucha una pregunta de ejemplo y responde en voz alta. Evita compartir datos personales.',
-                'questions' => json_encode(['¿Qué actividad disfrutas en tu tiempo libre y por qué?'], JSON_THROW_ON_ERROR),
-            ],
+            'demo' => true, 'exam' => $exam,
             'back' => route('practice.show', $token),
             'voiceUrl' => route('practice.demo.voice', $token),
         ])->header('Cache-Control', 'private, no-store');
     }
 
-    public function demoVoice(string $token)
+    public function demoVoice(string $token): JsonResponse
     {
-        PracticeLink::active($token);
-
-        return $this->session();
+        return $this->voiceResponse($this->rehearsal->demoVoice($token, now()->timestamp));
     }
 
-    private function session(?int $id = null)
+    private function voiceResponse(array|RehearsalDenied $result): JsonResponse
     {
-        return response()->json(app(OralSession::class)->open($id))->header('Cache-Control', 'private, no-store');
+        if ($result instanceof RehearsalDenied) {
+            $this->deny($result);
+        }
+
+        return response()->json($result)->header('Cache-Control', 'private, no-store');
+    }
+
+    private function deny(RehearsalDenied $reason): never
+    {
+        match ($reason) {
+            RehearsalDenied::Missing => abort(404),
+            RehearsalDenied::Ended => abort(410, 'La convocatoria terminó.'),
+            RehearsalDenied::VoiceUnavailable => abort(503,'No se pudo preparar la llamada de ElevenLabs.'),
+        };
     }
 }

@@ -3,9 +3,8 @@
 namespace App\Filament\Academic;
 
 use App\Models\ApiConsumption;
-use App\Models\User;
 use App\Services\ModulePermissions;
-use App\Services\Practices;
+use App\Usage\Application\InspectUsage;
 use Carbon\Carbon;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -18,8 +17,6 @@ use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\HtmlString;
 
 class ApiConsumptions extends Page implements HasTable
@@ -96,25 +93,7 @@ graph TD
     node_scenario --> compile_material
     compile_material --> __end__([__end__])
 MERMAID;
-        $project = 'educate-ia';
-        $tracingActive = false;
-
-        if (filled(config('exam.internal_token'))) {
-            try {
-                $res = Http::baseUrl((string) config('exam.agents_url'))
-                    ->withToken((string) config('exam.internal_token'))
-                    ->acceptJson()
-                    ->timeout(5)
-                    ->get('/graph/topology');
-                if ($res->successful()) {
-                    $mermaid = (string) ($res->json('mermaid') ?: $mermaid);
-                    $project = (string) ($res->json('langsmith_project') ?: $project);
-                    $tracingActive = (bool) $res->json('langsmith_tracing');
-                }
-            } catch (\Throwable) {
-                // Fallback a la definición estática del grafo cuando agents no está corriendo localmente
-            }
-        }
+        ['mermaid' => $mermaid,'project' => $project,'tracingActive' => $tracingActive] = app(InspectUsage::class)->topology($mermaid);
 
         $badge = $tracingActive
             ? '<span class="rounded bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">LangSmith Tracing ACTIVO ('.e($project).')</span>'
@@ -138,98 +117,22 @@ MERMAID;
 
     private function scopedQuery(): Builder
     {
-        /** @var User $user */
-        $user = auth()->user();
-
-        $query = ApiConsumption::query()
-            ->leftJoin('users', 'users.id', '=', 'api_consumptions.user_id')
-            ->leftJoin('groups', 'groups.id', '=', 'api_consumptions.group_id')
-            ->leftJoin('materials', 'materials.id', '=', 'api_consumptions.material_id')
-            ->select([
-                'api_consumptions.*',
-                'users.name as user_name',
-                'groups.name as group_name',
-                'materials.title as material_title',
-            ]);
-
-        if ($user->role === 'superuser') {
-            return $query;
-        }
-
-        $query->where('api_consumptions.institution_id', $user->institution_id);
-
-        if ($user->role === 'teacher') {
-            $groupIds = $user->groupIds();
-            $query->where(function (Builder $scope) use ($user, $groupIds): void {
-                $scope->where('api_consumptions.user_id', $user->id);
-                if ($groupIds !== []) {
-                    $scope->orWhereIn('api_consumptions.group_id', $groupIds);
-                }
-            });
-        }
-
-        return $query;
+        return app(InspectUsage::class)->scopedQuery();
     }
 
     protected function getViewData(): array
     {
-        $base = $this->scopedQuery()->reorder();
-
-        $totals = (clone $base)->selectRaw(
-            'count(*) as calls_count,
-             coalesce(sum(api_consumptions.prompt_tokens), 0) as prompt_sum,
-             coalesce(sum(api_consumptions.completion_tokens), 0) as completion_sum,
-             coalesce(sum(api_consumptions.total_tokens), 0) as tokens_sum,
-             coalesce(sum(api_consumptions.credits_used), 0) as credits_sum,
-             coalesce(sum(api_consumptions.estimated_cost_usd), 0) as cost_sum'
-        )->first();
-
-        $perMember = (clone $base)
-            ->select([
-                DB::raw("coalesce(users.name, 'Sistema / Automático') as member_name"),
-                DB::raw("coalesce(groups.name, 'Sin grupo') as member_group"),
-                DB::raw('count(*) as calls_count'),
-                DB::raw('coalesce(sum(api_consumptions.prompt_tokens), 0) as prompt_sum'),
-                DB::raw('coalesce(sum(api_consumptions.completion_tokens), 0) as completion_sum'),
-                DB::raw('coalesce(sum(api_consumptions.total_tokens), 0) as tokens_sum'),
-                DB::raw('coalesce(sum(api_consumptions.credits_used), 0) as credits_sum'),
-                DB::raw('coalesce(sum(api_consumptions.estimated_cost_usd), 0) as cost_sum'),
-            ])
-            ->groupBy(
-                DB::raw("coalesce(users.name, 'Sistema / Automático')"),
-                DB::raw("coalesce(groups.name, 'Sin grupo')")
-            )
-            ->orderByDesc(DB::raw('coalesce(sum(api_consumptions.total_tokens), 0)'))
-            ->limit(25)
-            ->get();
-
-        return [
-            'totals' => $totals,
-            'perMember' => $perMember,
-        ];
+        return app(InspectUsage::class)->getViewData();
     }
 
     private function groupFilterOptions(): array
     {
-        /** @var User $user */
-        $user = auth()->user();
-        if ($user->role === 'superuser') {
-            return DB::table('groups')->orderBy('name')->pluck('name', 'id')->all();
-        }
-
-        return (new Practices($user))->groupOptions();
+        return app(InspectUsage::class)->groupFilterOptions();
     }
 
     private function userFilterOptions(): array
     {
-        /** @var User $user */
-        $user = auth()->user();
-        $query = DB::table('users')->orderBy('name');
-        if ($user->role !== 'superuser') {
-            $query->where('institution_id', $user->institution_id);
-        }
-
-        return $query->pluck('name', 'id')->all();
+        return app(InspectUsage::class)->userFilterOptions();
     }
 
     public function table(Table $table): Table
@@ -253,7 +156,7 @@ MERMAID;
                     ->label('Usuario')
                     ->placeholder('Automático')
                     ->weight('semibold')
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw("lower(coalesce(users.name, '')) like ?", ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(InspectUsage::class)->searchUser($q, $search)),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -272,9 +175,7 @@ MERMAID;
                     ->label('Qué se sacó')
                     ->wrap()
                     ->description(fn (ApiConsumption $record) => $record->material_title ? 'Documento: '.$record->material_title : null)
-                    ->searchable(query: fn (Builder $q, string $search) => $q
-                        ->orWhereRaw('lower(api_consumptions.extracted_type) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw("lower(coalesce(materials.title, '')) like ?", ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(InspectUsage::class)->searchMaterial($q, $search)),
 
                 TextColumn::make('total_tokens')
                     ->label('Tokens / Créditos')
@@ -301,18 +202,14 @@ MERMAID;
                     ->placeholder('Todos los grupos')
                     ->searchable()
                     ->options(fn () => $this->groupFilterOptions())
-                    ->query(fn (Builder $q, array $data): Builder => filled($data['value'] ?? null)
-                        ? $q->where('api_consumptions.group_id', (int) $data['value'])
-                        : $q),
+                    ->query(fn (Builder $q, array $data) => app(InspectUsage::class)->filterGroup($q, $data)),
 
                 SelectFilter::make('user_id')
                     ->label('Usuario')
                     ->placeholder('Todos los usuarios')
                     ->searchable()
                     ->options(fn () => $this->userFilterOptions())
-                    ->query(fn (Builder $q, array $data): Builder => filled($data['value'] ?? null)
-                        ? $q->where('api_consumptions.user_id', (int) $data['value'])
-                        : $q),
+                    ->query(fn (Builder $q, array $data) => app(InspectUsage::class)->filterUser($q, $data)),
 
                 SelectFilter::make('provider')
                     ->label('Proveedor')
@@ -322,9 +219,7 @@ MERMAID;
                         'mineru' => 'MinerU (Documentos / Imágenes)',
                         'llamaparse' => 'LlamaParse (Documentos / Imágenes)',
                     ])
-                    ->query(fn (Builder $q, array $data): Builder => filled($data['value'] ?? null)
-                        ? $q->where('api_consumptions.provider', $data['value'])
-                        : $q),
+                    ->query(fn (Builder $q, array $data) => app(InspectUsage::class)->filterProvider($q, $data)),
 
                 SelectFilter::make('status')
                     ->label('Estado')
@@ -333,9 +228,7 @@ MERMAID;
                         'succeeded' => 'Exitoso',
                         'failed' => 'Fallido',
                     ])
-                    ->query(fn (Builder $q, array $data): Builder => filled($data['value'] ?? null)
-                        ? $q->where('api_consumptions.status', $data['value'])
-                        : $q),
+                    ->query(fn (Builder $q, array $data) => app(InspectUsage::class)->filterStatus($q, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->filtersFormColumns(4)
             ->actions([

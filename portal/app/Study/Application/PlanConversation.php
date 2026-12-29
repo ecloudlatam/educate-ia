@@ -1,0 +1,182 @@
+<?php
+
+namespace App\Study\Application;
+
+use App\Documents\Application\BuildDocumentIndex;
+use App\Documents\Application\Ports\IndexQueries;
+use App\Study\Application\Ports\PlanningAgent;
+use App\Study\Application\Ports\PlanStore;
+use App\Study\Domain\PlanRevision;
+
+final readonly class PlanConversation
+{
+    public const METHODOLOGIES = [
+        'erca' => 'ERCA (Experiencia, Reflexión, Conceptualización, Aplicación)',
+    ];
+
+    public function __construct(private IndexQueries $indexer, private BuildDocumentIndex $builder,
+        private PlanStore $store, private PlanningAgent $agent) {}
+
+    public function createPlan(object $user, int $materialId, string $methodology, ?string $title, string $threadId): int
+    {
+        if (! isset(self::METHODOLOGIES[$methodology])) {
+            $methodology = 'erca';
+        }
+
+        $source = $this->store->source($user->institution_id, $materialId);
+
+        if (! $source || $source->kind !== 'questions' || $source->parse_job || ! in_array($source->usage_mode, [null, 'source_document'], true)) {
+            throw new \RuntimeException('No se encontró el documento fuente en tu biblioteca.');
+        }
+
+        $this->ensureIndexed($materialId, $source);
+
+        $sections = $this->store->loadSections($materialId);
+        $pageCount = max(1, (int) ($source->page_count ?? 1));
+        $sampleSlice = $this->indexer->slice($materialId, [], 1, min($pageCount, 8));
+        $sampleExcerpt = trim((string) ($sampleSlice['text'] ?? ''));
+        if ($sampleExcerpt === '') {
+            $sampleExcerpt = $this->indexer->hasAnalysis($materialId)
+                ? $this->store->sample($materialId)
+                : mb_substr(trim((string) ($source->document ?: $source->body)), 0, 12000);
+        }
+
+        $response = $this->agent->overview([
+            'material_id' => $materialId,
+            'book_title' => (string) $source->title,
+            'methodology' => $methodology,
+            'page_count' => $pageCount,
+            'sections' => $sections,
+            'sample_excerpt' => $sampleExcerpt,
+            'thread_id' => $threadId,
+        ]);
+
+        $planTitle = trim((string) $title) !== ''
+            ? mb_substr(trim((string) $title), 0, 200)
+            : mb_substr('Plan '.strtoupper($methodology).' · '.$source->title, 0, 200);
+
+        $id = $this->store->create($user, $source, $materialId, $planTitle, $methodology, $threadId, $response);
+        $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, $materialId, $source->group_id ?? null);
+
+        return $id;
+    }
+
+    public function sendMessage(object $plan, object $user, string $userMessage): void
+    {
+        $cleanMessage = trim($userMessage);
+        if ($cleanMessage === '') {
+            throw new \RuntimeException('Escribe un mensaje para continuar la conversación.');
+        }
+
+        $source = $this->store->source($user->institution_id, $plan->material_id);
+
+        if (! $source) {
+            throw new \RuntimeException('El libro asociado a este plan ya no está disponible.');
+        }
+
+        $this->ensureIndexed((int) $plan->material_id, $source);
+
+        $history = $this->store->history($plan->id);
+        $sections = $this->store->loadSections((int) $plan->material_id);
+        $pageCount = max(1, (int) ($source->page_count ?? 1));
+        $sliceExcerpt = $this->resolveCurrentSliceText($plan);
+        $availableImages = $this->store->loadAvailableImages($plan);
+
+        $basePayload = [
+            'material_id' => (int) $plan->material_id,
+            'book_title' => (string) $source->title,
+            'methodology' => (string) $plan->methodology,
+            'stage' => (string) $plan->stage,
+            'page_count' => $pageCount,
+            'sections' => $sections,
+            'page_start' => $plan->page_start,
+            'page_end' => $plan->page_end,
+            'section_ids' => $plan->section_ids ?? [],
+            'book_summary' => (string) ($plan->book_summary ?? ''),
+            'scope_summary' => (string) ($plan->scope_summary ?? ''),
+            'slice_excerpt' => $sliceExcerpt,
+            'current_plan' => $plan->plan_json,
+            'available_images' => $availableImages,
+            'history' => $history,
+            'user_message' => $cleanMessage,
+            'resolved_scope' => false,
+            'thread_id' => (string) $plan->thread_id,
+        ];
+
+        $response = $this->agent->turn($basePayload);
+        $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, (int) $plan->material_id, $plan->group_id);
+        $turnTokens = (int) ($response['total_tokens'] ?? 0);
+
+        $resolvedPageStart = $plan->page_start;
+        $resolvedPageEnd = $plan->page_end;
+        $resolvedSectionIds = $plan->section_ids ?? [];
+
+        if (($response['action'] ?? 'reply') === 'fetch_scope') {
+            $reqPageStart = isset($response['page_start']) ? (int) $response['page_start'] : null;
+            $reqPageEnd = isset($response['page_end']) ? (int) $response['page_end'] : null;
+            $reqSectionIds = array_values(array_map('intval', $response['section_ids'] ?? []));
+
+            $slice = $this->indexer->slice(
+                (int) $plan->material_id,
+                $reqSectionIds,
+                $reqPageStart,
+                $reqPageEnd,
+            );
+
+            $sliceText = trim((string) ($slice['text'] ?? ''));
+            if ($sliceText === '') {
+                $this->store->commitTurn($plan, $cleanMessage, ['total_tokens' => $plan->total_tokens + $turnTokens],
+                    'No encontré contenido indexado en ese rango de páginas o unidad. Revisa el índice del libro e indícame otro rango.',
+                    ['stage' => $plan->stage, 'tokens' => $turnTokens]);
+
+                return;
+            }
+
+            $resolvedPageStart = (int) ($slice['page_start'] ?? $reqPageStart ?? 1);
+            $resolvedPageEnd = (int) ($slice['page_end'] ?? $reqPageEnd ?? $resolvedPageStart);
+            $resolvedSectionIds = $reqSectionIds;
+
+            $secondPayload = [
+                ...$basePayload,
+                'page_start' => $resolvedPageStart,
+                'page_end' => $resolvedPageEnd,
+                'section_ids' => $resolvedSectionIds,
+                'slice_excerpt' => $sliceText,
+                'resolved_scope' => true,
+            ];
+
+            $response = $this->agent->turn($secondPayload);
+            $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, (int) $plan->material_id, $plan->group_id);
+            $turnTokens += (int) ($response['total_tokens'] ?? 0);
+        }
+
+        [$changes, $meta] = PlanRevision::resolve($plan, $response, $resolvedPageStart, $resolvedPageEnd, $resolvedSectionIds, $turnTokens);
+        $this->store->commitTurn($plan, $cleanMessage, $changes, (string) ($response['assistant_message'] ?? ''), $meta);
+    }
+
+    private function ensureIndexed(int $materialId, object $source): void
+    {
+        if (! $this->indexer->hasAnalysis($materialId) && ! $this->store->hasChunks($materialId)) {
+            $seedText = trim((string) ($source->document ?: $source->body));
+            if ($seedText !== '') {
+                $this->builder->indexPlainText($materialId, $seedText);
+            }
+        }
+    }
+
+    private function resolveCurrentSliceText(object $plan): string
+    {
+        if ($plan->page_start === null && empty($plan->section_ids)) {
+            return '';
+        }
+
+        $slice = $this->indexer->slice(
+            (int) $plan->material_id,
+            array_values(array_map('intval', $plan->section_ids ?? [])),
+            $plan->page_start,
+            $plan->page_end,
+        );
+
+        return trim((string) ($slice['text'] ?? ''));
+    }
+}

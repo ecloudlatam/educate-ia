@@ -261,10 +261,10 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->assertStringStartsWith('PK', $docxResp->getContent());
 
         Livewire::test(Workspace::class)->call('mountAction', 'createExam', ['questionnaire' => $generatedQuestionnaire->id])->assertNotFound();
-        $this->post(route('exams.store'), [
+        Livewire::test(Workspace::class)->callAction('createExam', [
             'title' => 'Físico', 'syllabus' => 'Unidad 1', 'rubric' => '100 puntos',
             'questions_template' => $generatedQuestionnaire->id,
-        ])->assertNotFound();
+        ])->assertHasActionErrors(['questions_template']);
         $this->assertDatabaseCount('exams', 0);
 
         // 4. Verify API Consumption logs & new Filament section (1 MinerU + 1 Exam Planner + 2 Gemini nodes = 4 logs)
@@ -584,10 +584,10 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $indexer = app(\App\Services\BookIndexer::class);
         $this->fakePageDecisions([
             ['skip', ''], ['skip', ''], ['skip', ''], ['chapter', 'Unidad 1: La comunicación oral y la argumentación'],
         ]);
+        $indexer = app(\App\Services\BookIndexer::class);
         $indexer->indexPages($materialId, [
             ['page' => 2, 'markdown' => "# Créditos\nISBN 978-9942-00-000-0. Derechos reservados. Prohibida su reproducción."],
             ['page' => 5, 'markdown' => "# Conoce tu libro\nEl Portafolio Mentor desarrollado por Maya Ediciones incluye libros de texto oficiales con respuestas, soporte técnico permanente y chatbot."],
@@ -622,13 +622,13 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $indexer = app(\App\Services\BookIndexer::class);
         $this->fakePageDecisions([
             ['skip', ''], ['skip', ''], ['skip', ''], ['skip', ''],
             ['chapter', 'Unidad 1 Palabras para guardar las tradiciones'],
             ['section', 'La tradición oral y la leyenda'], ['section', 'El diálogo y la escucha activa'],
             ['continue', ''], ['chapter', 'Unidad 2 Leer para comprender el mundo'],
         ]);
+        $indexer = app(\App\Services\BookIndexer::class);
         $indexer->indexPages($materialId, [
             ['page' => 1, 'markdown' => "# LENGUA Y LITERATURA\n## LIBRO RESUELTO\n# 6"],
             ['page' => 5, 'markdown' => "## Maya Ediciones: sembrando educación en Ecuador\nPortafolio Mentor para docentes."],

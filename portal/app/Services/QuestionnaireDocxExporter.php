@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
-class QuestionnaireDocxExporter
+use App\Teaching\Application\Ports\QuestionnaireWord;
+
+class QuestionnaireDocxExporter implements QuestionnaireWord
 {
     /**
      * Genera un archivo Word (.docx) válido en OOXML a partir de los ítems formateados de un cuestionario.

@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\RoleResource\Pages;
 
+use App\Access\Application\ManageRoleGrants;
 use App\Filament\Resources\RoleResource;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
@@ -12,7 +13,7 @@ class EditRole extends EditRecord
 
     protected function mutateFormDataBeforeFill(array $data): array
     {
-        $data['permissions'] = $this->record->permissions()->pluck('name')->all();
+        $data['permissions'] = app(ManageRoleGrants::class)->names($this->record);
 
         return $data;
     }
@@ -20,7 +21,7 @@ class EditRole extends EditRecord
     protected function handleRecordUpdate(Model $record, array $data): Model
     {
         $allowed = array_keys(RoleResource::PERMISSIONS[$record->name] ?? []);
-        $record->syncPermissions(array_values(array_intersect($allowed, $data['permissions'] ?? [])));
+        app(ManageRoleGrants::class)->update($record, $allowed, $data['permissions'] ?? []);
 
         return $record;
     }

@@ -2,11 +2,11 @@
 
 namespace App\Filament\Academic;
 
+use App\Access\Application\ManageGroups;
 use App\Filament\Pages\AcademicPage;
 use App\Models\Group;
-use App\Models\User;
-use App\Services\AccountInvitations;
 use App\Services\ModulePermissions;
+use App\Teaching\Application\BrowseWorkspace;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
@@ -19,8 +19,6 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class Groups extends AcademicPage implements HasTable
@@ -59,68 +57,12 @@ class Groups extends AcademicPage implements HasTable
 
     private function institutionProfessionals(): array
     {
-        $user = auth()->user();
-
-        return User::query()
-            ->where('institution_id', $user->institution_id)
-            ->where('role', 'teacher')
-            ->orderBy('name')
-            ->get(['id', 'name', 'email'])
-            ->mapWithKeys(fn (User $member) => [$member->id => $member->name.' · '.$member->email])
-            ->all();
-    }
-
-    private function syncGroupMembers(Group $group, array $memberIds): void
-    {
-        $validIds = User::query()
-            ->where('institution_id', $group->institution_id)
-            ->where('role', 'teacher')
-            ->whereIn('id', array_map('intval', $memberIds))
-            ->pluck('id')
-            ->all();
-
-        $previousIds = $group->users()->pluck('users.id')->all();
-        $group->users()->sync($validIds);
-
-        $affectedIds = array_unique([...$previousIds, ...$validIds]);
-        if ($affectedIds !== []) {
-            $users = User::query()->whereIn('id', $affectedIds)->get();
-            foreach ($users as $member) {
-                $label = DB::table('group_user')
-                    ->join('groups', 'groups.id', '=', 'group_user.group_id')
-                    ->where('group_user.user_id', $member->id)
-                    ->where('groups.institution_id', $member->institution_id)
-                    ->orderBy('groups.name')
-                    ->pluck('groups.name')
-                    ->implode(', ');
-                $member->forceFill(['teacher_group' => $label !== '' ? mb_substr($label, 0, 80) : null])->save();
-            }
-        }
+        return app(ManageGroups::class)->professionals();
     }
 
     private function tableQuery(): Builder
     {
-        /** @var User $user */
-        $user = auth()->user();
-
-        $query = Group::query()
-            ->where('groups.institution_id', $user->institution_id)
-            ->select([
-                'groups.*',
-                DB::raw('(select count(*) from group_user where group_user.group_id = groups.id) as members_count'),
-                DB::raw('(select count(*) from exams where exams.group_id = groups.id) as exams_count'),
-                DB::raw('(select count(*) from attempts join exams on attempts.exam_id = exams.id where exams.group_id = groups.id) as attempts_count'),
-            ]);
-
-        if ($user->role === 'teacher') {
-            $ids = $user->groupIds();
-            if ($ids === []) {
-                return $query->whereRaw('1 = 0');
-            }
-            $query->whereIn('groups.id', $ids);
-        }
-
-        return $query;
+        return app(ManageGroups::class)->table();
     }
 
     public function table(Table $table): Table
@@ -141,9 +83,7 @@ class Groups extends AcademicPage implements HasTable
                     ->label('Grupo')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q
-                        ->orWhereRaw('lower(groups.name) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(groups.description, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->searchable(query: fn (Builder $q, string $search) => app(ManageGroups::class)->searchGroup($q, $search))
                     ->formatStateUsing(fn (string $state, Group $record): string => $record->is_general ? "{$state} (Principal)" : $state)
                     ->description(fn (Group $record) => $record->description ?: ($record->is_general ? 'Grupo principal · visible para toda la institución' : 'Sin descripción')),
 
@@ -153,7 +93,7 @@ class Groups extends AcademicPage implements HasTable
                     ->color('primary')
                     ->state(fn (Group $record): string => ((int) $record->members_count).' '.((int) $record->members_count === 1 ? 'académico' : 'académicos'))
                     ->description(function (Group $record): string {
-                        $names = $record->users()->orderBy('users.name')->pluck('users.name')->all();
+                        $names = array_values(app(ManageGroups::class)->memberNames($record->id));
 
                         return $names !== [] ? implode(', ', $names) : 'Sin académicos asignados';
                     }),
@@ -189,15 +129,7 @@ class Groups extends AcademicPage implements HasTable
                     ])
                     ->action(function (Group $record, array $data): void {
                         abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id, 403);
-                        $invitations = app(AccountInvitations::class);
-                        $member = $invitations->createAccount([
-                            'name' => trim($data['name']),
-                            'email' => $data['email'],
-                            'password' => Str::random(48),
-                            'pending_activation' => true,
-                        ], 'teacher', (int) $record->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
-                        $member->syncInstitutionGroups([$record->id]);
-                        $result = $invitations->send($member, 'Académico creado y asignado al grupo.');
+                        $result = app(ManageGroups::class)->invite([...$data, 'group_ids' => [$record->id]], 'Académico creado y asignado al grupo.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                     }),
@@ -209,7 +141,7 @@ class Groups extends AcademicPage implements HasTable
                     ->fillForm(fn (Group $record): array => [
                         'name' => $record->name,
                         'description' => $record->description,
-                        'members' => $record->users()->pluck('users.id')->all(),
+                        'members' => array_keys(app(ManageGroups::class)->memberNames($record->id)),
                     ])
                     ->form(fn (Group $record): array => [
                         TextInput::make('name')
@@ -230,11 +162,7 @@ class Groups extends AcademicPage implements HasTable
                     ])
                     ->action(function (Group $record, array $data): void {
                         abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id, 403);
-                        $record->update([
-                            'name' => trim($data['name']),
-                            'description' => filled($data['description'] ?? null) ? trim($data['description']) : null,
-                        ]);
-                        $this->syncGroupMembers($record, $data['members'] ?? []);
+                        app(ManageGroups::class)->save($record->id, $data);
                         Notification::make()->success()->title('Grupo actualizado.')->send();
                     }),
 
@@ -247,8 +175,7 @@ class Groups extends AcademicPage implements HasTable
                     ->modalDescription('Se desvincularán los profesionales del grupo. Las evaluaciones e intentos históricos se conservan.')
                     ->action(function (Group $record): void {
                         abort_unless($this->canManageGroups() && $record->institution_id === auth()->user()->institution_id && ! $record->is_general, 403);
-                        $this->syncGroupMembers($record, []);
-                        $record->delete();
+                        app(ManageGroups::class)->remove($record->id);
                         Notification::make()->success()->title('Grupo eliminado.')->send();
                     }),
             ])
@@ -279,11 +206,7 @@ class Groups extends AcademicPage implements HasTable
                         ->label('Grupos asignados')
                         ->multiple()
                         ->searchable()
-                        ->options(fn () => DB::table('groups')
-                            ->where('institution_id', auth()->user()->institution_id)
-                            ->orderBy('name')
-                            ->pluck('name', 'id')
-                            ->all())
+                        ->options(fn () => app(BrowseWorkspace::class)->institutionGroupOptions())
                         ->helperText('El académico tendrá acceso a los materiales y evaluaciones de los grupos seleccionados más el grupo General.'),
                     CheckboxList::make('modules')
                         ->label('Permisos de módulos')
@@ -293,17 +216,7 @@ class Groups extends AcademicPage implements HasTable
                 ])
                 ->action(function (array $data): void {
                     abort_unless($this->canManageGroups(), 403);
-                    $invitations = app(AccountInvitations::class);
-                    $member = $invitations->createAccount([
-                        'name' => trim($data['name']),
-                        'email' => $data['email'],
-                        'password' => Str::random(48),
-                        'pending_activation' => true,
-                    ], 'teacher', (int) auth()->user()->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
-                    if (! empty($data['group_ids'])) {
-                        $member->syncInstitutionGroups($data['group_ids']);
-                    }
-                    $result = $invitations->send($member, 'Académico invitado correctamente.');
+                    $result = app(ManageGroups::class)->invite($data, 'Académico invitado correctamente.');
                     $notification = Notification::make()->title($result['message']);
                     $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                 }),
@@ -333,12 +246,7 @@ class Groups extends AcademicPage implements HasTable
                 ])
                 ->action(function (array $data): void {
                     abort_unless($this->canManageGroups(), 403);
-                    $group = Group::query()->create([
-                        'institution_id' => auth()->user()->institution_id,
-                        'name' => trim($data['name']),
-                        'description' => filled($data['description'] ?? null) ? trim($data['description']) : null,
-                    ]);
-                    $this->syncGroupMembers($group, $data['members'] ?? []);
+                    app(ManageGroups::class)->save(null, $data);
                     Notification::make()->success()->title('Grupo creado.')->send();
                 }),
         ];

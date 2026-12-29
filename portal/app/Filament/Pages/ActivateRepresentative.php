@@ -2,14 +2,12 @@
 
 namespace App\Filament\Pages;
 
-use App\Models\User;
+use App\Access\Application\ActivateAccount;
 use DanHarrin\LivewireRateLimiting\Exceptions\TooManyRequestsException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Component;
 use Filament\Http\Responses\Auth\Contracts\PasswordResetResponse;
 use Filament\Pages\Auth\PasswordReset\ResetPassword;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Password;
 use Livewire\Attributes\Locked;
 
 class ActivateRepresentative extends ResetPassword
@@ -22,8 +20,7 @@ class ActivateRepresentative extends ResetPassword
 
     public function mount(?string $email = null, ?string $token = null, ?string $user = null): void
     {
-        $representative = User::query()->findOrFail($user);
-        $this->ensureInvitationIsValid($representative, $token);
+        $representative = app(ActivateAccount::class)->preview($user, $token);
         $this->role = $representative->role;
         $this->representativeId = $representative->id;
         $this->token = $token;
@@ -41,16 +38,7 @@ class ActivateRepresentative extends ResetPassword
         }
 
         $password = $this->form->getState()['password'];
-        DB::transaction(function () use ($password): void {
-            $representative = User::query()->lockForUpdate()->findOrFail($this->representativeId);
-            $this->ensureInvitationIsValid($representative, $this->token);
-            $representative->forceFill([
-                'password' => $password,
-                'pending_activation' => false,
-                'email_verified_at' => now(),
-            ])->save();
-            Password::deleteToken($representative);
-        });
+        app(ActivateAccount::class)->execute($this->representativeId, $this->token, $password);
 
         $this->redirectRoute('filament.superuser.auth.login');
 
@@ -82,11 +70,5 @@ class ActivateRepresentative extends ResetPassword
                 }
             })
             ->autocomplete('new-password');
-    }
-
-    private function ensureInvitationIsValid(User $representative, ?string $token): void
-    {
-        abort_unless($token && in_array($representative->role, ['teacher', 'representative'], true) && $representative->pending_activation
-            && Password::tokenExists($representative, $token), 410, 'El enlace venció o ya se utilizó. Solicita una nueva invitación.');
     }
 }

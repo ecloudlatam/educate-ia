@@ -2,12 +2,19 @@
 
 namespace App\Filament\Pages;
 
-use App\Jobs\UploadDocumentToMineru;
+use App\Documents\Application\BuildDocumentIndex;
+use App\Documents\Application\Ports\IndexQueries;
+use App\Documents\Application\RefreshDocument;
+use App\Documents\Application\UploadDocument;
+use App\Documents\Domain\DocumentUpload;
+use App\Documents\Domain\ExtractionFailed;
+use App\Documents\Infrastructure\UploadedDocument;
+use App\Filament\Academic\Evaluations;
+use App\Library\Application\DeleteMaterial;
+use App\Library\Application\DeletionResult;
+use App\Library\Application\ManageMaterials;
 use App\Models\Material;
-use App\Services\BookIndexer;
-use App\Services\DocumentIngestion;
 use App\Services\ModulePermissions;
-use App\Services\Practices;
 use App\Services\QuestionGraph;
 use App\Services\Questionnaire;
 use App\Services\QuestionnaireFormatter;
@@ -22,6 +29,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Get;
+use Filament\Forms\Set;
 use Filament\Notifications\Notification;
 use Filament\Tables;
 use Filament\Tables\Columns\TextColumn;
@@ -31,8 +39,6 @@ use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -52,53 +58,9 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return parent::canAccess() && (auth()->user()?->can(ModulePermissions::LIBRARY) ?? false);
     }
 
-    protected function records()
-    {
-        return $this->library()->materials(static::KIND);
-    }
-
-    private function sourceDocuments()
-    {
-        return $this->records()->whereNull('parse_job')
-            ->where(fn ($query) => $query->where('usage_mode', 'source_document')
-                ->orWhere(fn ($legacy) => $legacy->whereNull('usage_mode')->whereNotNull('document')));
-    }
-
     private function tableQuery(): Builder
     {
-        $user = auth()->user();
-
-        $query = Material::query()
-            ->join('users', 'users.id', '=', 'materials.user_id')
-            ->leftJoin('groups', 'groups.id', '=', 'materials.group_id')
-            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'materials'))
-            ->where('materials.kind', static::KIND)
-            ->select(['materials.*', 'users.name as author_name', 'groups.name as group_name']);
-
-        if (static::MODE === 'documents') {
-            $query->where(function (Builder $sub): void {
-                $sub->where('materials.usage_mode', 'source_document')
-                    ->orWhere(function (Builder $legacy): void {
-                        $legacy->whereNull('materials.usage_mode')
-                            ->where(function (Builder $doc): void {
-                                $doc->whereNotNull('materials.parse_job')
-                                    ->orWhere('materials.body', '')
-                                    ->orWhereNull('materials.body');
-                            });
-                    });
-            });
-        } elseif (static::MODE === 'generator') {
-            $query->where(function (Builder $sub): void {
-                $sub->whereIn('materials.usage_mode', ['virtual_exam', 'physical_exam'])
-                    ->orWhere(function (Builder $legacy): void {
-                        $legacy->whereNull('materials.usage_mode')
-                            ->whereNull('materials.parse_job')
-                            ->where('materials.body', '!=', '');
-                    });
-            });
-        }
-
-        return $query;
+        return app(ManageMaterials::class)->table(static::KIND, static::MODE);
     }
 
     public function table(Table $table): Table
@@ -112,13 +74,13 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->label('Nombre')
                 ->weight('semibold')
                 ->sortable()
-                ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
+                ->searchable(query: fn (Builder $q, string $search) => app(ManageMaterials::class)->searchTitle($q, $search))
                 ->description(function (Material $record) use ($isDocumentsOnly): string {
-                    if ($record->parse_job === DocumentIngestion::QUEUED_UPLOAD_STATE) {
+                    if ($record->parse_job === DocumentUpload::QUEUED) {
                         return 'Subiendo archivo a MinerU en segundo plano…';
                     }
                     if ($record->parse_job) {
-                        $analyzed = (int) DB::table('book_page_analyses')->where('material_id', $record->id)->count();
+                        $analyzed = (int) $record->analyzed_pages;
                         if ($analyzed > 0) {
                             $opts = json_decode((string) $record->parse_options, true) ?: [];
                             $expected = 0;
@@ -171,18 +133,18 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->color('info')
             ->placeholder('Sin grupo')
             ->sortable()
-            ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(groups.name, \'\')) like ?', ['%'.mb_strtolower($search).'%']));
+            ->searchable(query: fn (Builder $q, string $search) => app(ManageMaterials::class)->searchGroup($q, $search));
 
         $columns[] = TextColumn::make('author_name')
             ->label('Académico')
             ->sortable()
-            ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%']));
+            ->searchable(query: fn (Builder $q, string $search) => app(ManageMaterials::class)->searchAuthor($q, $search));
 
         $columns[] = TextColumn::make('summary_badge')
             ->label($isDocumentsOnly ? 'Estado del índice' : ($isGenerator ? 'Preguntas' : 'Estado'))
             ->badge()
             ->state(function (Material $record) use ($isDocumentsOnly, $isGenerator): string {
-                if ($record->parse_job === DocumentIngestion::QUEUED_UPLOAD_STATE) {
+                if ($record->parse_job === DocumentUpload::QUEUED) {
                     return 'Subiendo…';
                 }
                 if ($record->parse_job) {
@@ -226,9 +188,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->placeholder('Todos los grupos')
                 ->searchable()
                 ->options(fn () => $this->library()->groupOptions())
-                ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                    ? $query->where('materials.group_id', (int) $data['value'])
-                    : $query),
+                ->query(fn (Builder $query, array $data) => app(ManageMaterials::class)->filterGroup($query, $data)),
         ];
 
         if ($isGenerator) {
@@ -239,9 +199,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     'physical_exam' => 'Examen físico (PDF / Word)',
                     'virtual_exam' => 'Evaluación virtual (Oral IA)',
                 ])
-                ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                    ? $query->where('materials.usage_mode', $data['value'])
-                    : $query);
+                ->query(fn (Builder $query, array $data) => app(ManageMaterials::class)->filterUsage($query, $data));
         }
 
         return $table
@@ -255,7 +213,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
             ->defaultSort('materials.id', 'desc')
             ->searchable()
             ->searchPlaceholder('Buscar por título, académico o contenido…')
-            ->poll(fn () => $isDocumentsOnly && $this->tableQuery()->whereNotNull('materials.parse_job')->exists() ? '8s' : null)
+            ->poll(fn () => $isDocumentsOnly && app(ManageMaterials::class)->pending(static::KIND) ? '8s' : null)
             ->columns($columns)
             ->filters($filters, layout: FiltersLayout::AboveContent)
             ->actions([
@@ -277,7 +235,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         && auth()->user()->can('exams.manage') && auth()->user()->can(ModulePermissions::EVALUATIONS))
                     ->url(function (Material $record): string {
                         $page = auth()->user()->role === 'representative'
-                            ? \App\Filament\Academic\Evaluations::class : Workspace::class;
+                            ? Evaluations::class : Workspace::class;
 
                         return $page::getUrl(['action' => 'createExam', 'actionArguments' => ['questionnaire' => $record->id]]);
                     }),
@@ -316,7 +274,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->label('Consultar progreso')
                     ->icon('heroicon-o-arrow-path')
                     ->color('warning')
-                    ->visible(fn (Material $record) => $isDocumentsOnly && filled($record->parse_job) && $record->parse_job !== DocumentIngestion::QUEUED_UPLOAD_STATE)
+                    ->visible(fn (Material $record) => $isDocumentsOnly && filled($record->parse_job) && $record->parse_job !== DocumentUpload::QUEUED)
                     ->action(fn (Material $record) => $this->refreshDocument((int) $record->id)),
 
                 Tables\Actions\Action::make('reindexSections')
@@ -327,7 +285,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->color('info')
                     ->visible(fn (Material $record) => $isDocumentsOnly && empty($record->parse_job) && ((int) $record->page_count > 0 || filled($record->document)))
                     ->action(function (Material $record): void {
-                        $summary = app(BookIndexer::class)->reindexFromStoredChunks((int) $record->id);
+                        $summary = app(BuildDocumentIndex::class)->reindexFromStoredChunks((int) $record->id);
                         Notification::make()
                             ->success()
                             ->title("Índice reconstruido ({$summary['sections_count']} secciones)")
@@ -346,11 +304,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         ...($record->details ? json_decode($record->details, true) : ['title' => $record->title, 'body' => $record->body]),
                     ])
                     ->action(function (Material $record, array $data): void {
-                        $this->records()->where('materials.id', $record->id)->update([
-                            ...$this->prepare($data, includeGroup: false),
-                            'parse_job' => null,
-                            'updated_at' => now(),
-                        ]);
+                        app(ManageMaterials::class)->update(static::KIND, $record->id, $this->prepare($data, includeGroup: false));
                         Notification::make()->success()->title('Cambios guardados.')->send();
                     }),
 
@@ -362,24 +316,15 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ->modalHeading('¿Eliminar elemento de la biblioteca?')
                     ->modalDescription('Se borrará este elemento junto con sus secciones, fragmentos e imágenes indexadas si existen.')
                     ->action(function (Material $record): void {
-                        $opts = json_decode((string) $record->parse_options, true) ?: [];
-                        if (! empty($opts['pending_path'])) {
-                            Storage::disk('local')->delete((string) $opts['pending_path']);
-                        }
-                        $imagePaths = DB::table('book_images')
-                            ->where('material_id', $record->id)
-                            ->pluck('storage_path')
-                            ->all();
-                        foreach ($imagePaths as $path) {
-                            if (filled($path)) {
-                                Storage::disk('local')->delete((string) $path);
-                            }
-                        }
-                        DB::table('book_images')->where('material_id', $record->id)->delete();
-                        DB::table('book_chunks')->where('material_id', $record->id)->delete();
-                        DB::table('book_sections')->where('material_id', $record->id)->delete();
-                        $this->records()->where('materials.id', $record->id)->delete();
-                        Notification::make()->success()->title('Elemento eliminado de la biblioteca.')->send();
+                        abort_unless(static::canAccess(), 403);
+                        $result = app(DeleteMaterial::class)->execute((int) $record->id, static::KIND);
+                        $notification = Notification::make();
+                        match ($result) {
+                            DeletionResult::Deleted => $notification->success()->title('Elemento eliminado de la biblioteca.'),
+                            DeletionResult::LinkedPlans => $notification->warning()->title('Este material tiene planes de estudio vinculados y no se puede eliminar.'),
+                            DeletionResult::Unavailable => $notification->warning()->title('El material ya no está disponible.'),
+                        };
+                        $notification->send();
                     }),
             ])
             ->paginated([10, 25, 50])
@@ -392,16 +337,9 @@ abstract class MaterialPage extends AcademicPage implements HasTable
     private function renderMaterialModal(Material $record): HtmlString
     {
         if (static::MODE === 'documents') {
-            $sections = DB::table('book_sections')->where('material_id', $record->id)->orderBy('position')->get();
-            $children = $sections->whereNotNull('parent_id')->groupBy('parent_id');
-            $roots = $sections->whereNull('parent_id')->values();
+            $overview = app(IndexQueries::class)->overview((int) $record->id);
 
-            return new HtmlString(view('filament.document-index', [
-                'record' => $record,
-                'roots' => $roots,
-                'children' => $children,
-                'hasReader' => app(BookIndexer::class)->hasAnalysis((int) $record->id),
-            ])->render());
+            return new HtmlString(view('filament.document-index', ['record' => $record] + $overview)->render());
         }
 
         return new HtmlString(view('filament.material-preview', [
@@ -448,52 +386,20 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ])
                     ->action(function (array $data): void {
                         abort_unless(static::MODE === 'documents', 403);
-                        $library = $this->library();
-                        $groupId = $library->resolveGroupId(null);
+                        abort_unless(static::canAccess(), 403);
                         try {
-                            $staged = app(DocumentIngestion::class)->stageUpload($data['file'], [
-                                'tier' => $data['tier'] ?? 'vlm',
-                                'extract_images' => true,
-                            ]);
+                            $queued = app(UploadDocument::class)->execute(
+                                $data['title'], new UploadedDocument($data['file']), $data['tier'] ?? 'vlm'
+                            );
                         } catch (\Throwable $e) {
                             report($e);
-                            Notification::make()->danger()->title('No se pudo procesar el archivo. Comprueba el formato y el tamaño máximo (150 MB).')->send();
+                            Notification::make()->danger()->title('No se pudo procesar el documento. Revisa el archivo y el estado de la biblioteca.')->send();
 
                             return;
                         }
-                        $pendingPath = $staged['pending_path'] ?? null;
-                        $originalName = $staged['original_name'] ?? '';
-                        $tier = $staged['tier'] ?? 'vlm';
-                        $extractImages = (bool) ($staged['extract_images'] ?? true);
-                        unset($staged['pending_path'], $staged['original_name'], $staged['tier'], $staged['extract_images']);
-
-                        $id = $this->saveMaterial([
-                            'title' => $data['title'],
-                            'group_id' => $groupId,
-                            'usage_mode' => 'source_document',
-                            ...$staged,
-                        ]);
-
-                        if ($pendingPath !== null) {
-                            UploadDocumentToMineru::dispatch(
-                                materialId: $id,
-                                storagePath: $pendingPath,
-                                originalName: $originalName,
-                                tier: $tier,
-                                extractImages: $extractImages,
-                                groupId: $groupId,
-                                userId: auth()->id(),
-                                institutionId: auth()->user()?->institution_id,
-                            );
-                            Notification::make()->success()->title('Documento recibido. Se está subiendo y procesando en segundo plano.')->send();
-
-                            return;
-                        }
-
-                        if (! empty($staged['document'])) {
-                            app(BookIndexer::class)->indexPlainText($id, (string) $staged['document']);
-                        }
-                        Notification::make()->success()->title('Documento registrado en la biblioteca.')->send();
+                        Notification::make()->success()->title($queued
+                            ? 'Documento recibido. Se está subiendo y procesando en segundo plano.'
+                            : 'Documento registrado en la biblioteca.')->send();
                     }),
             ];
         }
@@ -522,15 +428,12 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         Select::make('source_material_id')
                             ->label('Documento fuente')
                             ->helperText('La IA usará todo el documento salvo que elijas capítulos o un rango de páginas.')
-                            ->afterStateUpdated(function (\Filament\Forms\Set $set): void {
+                            ->afterStateUpdated(function (Set $set): void {
                                 $set('section_ids', []);
                                 $set('page_start', null);
                                 $set('page_end', null);
                             })
-                            ->options(fn () => $this->sourceDocuments()
-                                ->orderByDesc('id')
-                                ->pluck('title', 'id')
-                                ->all())
+                            ->options(fn () => app(ManageMaterials::class)->sourcesList(static::KIND))
                             ->searchable()
                             ->required()
                             ->live(),
@@ -541,7 +444,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                             ->searchable()
                             ->placeholder('Todo el documento o usar rango manual de páginas debajo')
                             ->options(fn (Get $get): array => filled($get('source_material_id'))
-                                ? app(BookIndexer::class)->sectionOptions((int) $get('source_material_id'))
+                                ? app(IndexQueries::class)->sectionOptions((int) $get('source_material_id'))
                                 : [])
                             ->helperText('Acota los capítulos exactos a evaluar sin cargar el libro completo.'),
 
@@ -617,7 +520,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         abort_unless(static::MODE === 'generator', 403);
                         $library = $this->library();
                         $sourceId = (int) $data['source_material_id'];
-                        abort_unless($this->sourceDocuments()->where('materials.id', $sourceId)->exists(), 404);
+                        abort_unless(app(ManageMaterials::class)->hasSource(static::KIND, $sourceId), 404);
                         $groupId = $library->resolveGroupId(null);
 
                         $questionsByType = [];
@@ -695,7 +598,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->label(static::LABEL)
                 ->modalSubmitActionLabel('Guardar')
                 ->form([TeachingExamples::selector(static::KIND), ...$this->fields()])
-                ->action(fn (array $data) => $this->saveMaterial($this->prepare($data))),
+                ->action(fn (array $data) => app(ManageMaterials::class)->create(static::KIND, $this->prepare($data))),
         ];
     }
 
@@ -756,27 +659,11 @@ abstract class MaterialPage extends AcademicPage implements HasTable
         return [...$extra, ...$groupField, 'title' => $data['title'], 'body' => $body, 'details' => json_encode($data, JSON_THROW_ON_ERROR)];
     }
 
-    private function saveMaterial(array $data): int
-    {
-        $library = $this->library();
-        $groupId = array_key_exists('group_id', $data) ? $data['group_id'] : $library->resolveGroupId(null);
-
-        return (int) DB::table('materials')->insertGetId([
-            ...$data,
-            'group_id' => $groupId,
-            'institution_id' => auth()->user()->institution_id,
-            'user_id' => auth()->id(),
-            'kind' => static::KIND,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
     public function editAction(): Action
     {
         return Action::make('edit')->label('Editar')->visible(fn () => static::MODE === 'rubric')->form($this->fields())
             ->fillForm(function (array $arguments) {
-                $row = $this->records()->where('id', $arguments['id'])->firstOrFail();
+                $row = app(ManageMaterials::class)->find(static::KIND, (int) $arguments['id']);
 
                 return [
                     'usage_mode' => $row->usage_mode ?: 'virtual_exam',
@@ -785,42 +672,20 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                     ...($row->details ? json_decode($row->details, true) : ['title' => $row->title, 'body' => $row->body]),
                 ];
             })
-            ->action(fn (array $arguments, array $data) => $this->records()->where('id', $arguments['id'])->update([...$this->prepare($data, includeGroup: false), 'parse_job' => null, 'updated_at' => now()]));
+            ->action(fn (array $arguments, array $data) => app(ManageMaterials::class)->update(static::KIND, (int) $arguments['id'], $this->prepare($data, includeGroup: false)));
     }
 
     public function refreshDocument(int $id): void
     {
-        abort_unless(static::KIND === 'questions', 403);
-        $record = $this->records()
-            ->whereNotNull('parse_job')
-            ->where('parse_job', '!=', DocumentIngestion::QUEUED_UPLOAD_STATE)
-            ->where('id', $id)
-            ->firstOrFail();
+        abort_unless(static::MODE === 'documents' && static::canAccess(), 403);
+        $record = app(ManageMaterials::class)->processing(static::KIND, $id);
         try {
-            $result = app(Questionnaire::class)->result($record->parse_job, $record);
-        } catch (\Throwable $e) {
-            report($e);
-            if (str_contains($e->getMessage(), 'MinerU finalizó con estado')) {
-                $opts = json_decode((string) $record->parse_options, true) ?: [];
-                unset($opts['pending_path']);
-                $opts['upload_error'] = mb_substr($e->getMessage(), 0, 240);
-                $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update([
-                    'parse_job' => null,
-                    'parse_options' => json_encode($opts, JSON_THROW_ON_ERROR),
-                    'updated_at' => now(),
-                ]);
-                Notification::make()->danger()->title($e->getMessage())->send();
-
-                return;
-            }
-            $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update(['updated_at' => now()]);
-            Notification::make()->danger()->title('Extracción fallida. Reintenta más tarde.')->send();
-
-            return;
+            app(RefreshDocument::class)->execute($record);
+        } catch (\Throwable $error) {
+            report($error);
+            Notification::make()->danger()->title($error instanceof ExtractionFailed
+                ? 'La extracción terminó con un error. Revisa el documento.'
+                : 'Extracción fallida. Reintenta más tarde.')->send();
         }
-        if ($result === null) {
-            return;
-        }
-        $this->records()->where('id', $id)->where('parse_job', $record->parse_job)->update([...$result, 'parse_job' => null, 'updated_at' => now()]);
     }
 }

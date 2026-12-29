@@ -2,6 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\Workspace;
+use Filament\Facades\Filament;
+
 use App\Filament\Pages\ActivateRepresentative;
 use App\Filament\Pages\PortalLogin;
 use App\Filament\Resources\RoleResource\Pages\EditRole;
@@ -124,16 +127,17 @@ class ExamFlowTest extends TestCase
         $adminRole = Role::findByName('superuser');
         $this->get('/admin/shield/roles/'.$teacherRole->id.'/edit')->assertOk()->assertSee('Crear evaluaciones');
         $this->get('/admin/shield/roles/'.$adminRole->id.'/edit')->assertForbidden();
-        $this->post(route('institutions.store'), $data)->assertRedirect();
+        Filament::setCurrentPanel(Filament::getPanel('superuser'));
+        Livewire::test(Workspace::class)->callAction('createInstitution', $data)->assertHasNoActionErrors();
 
         $representative = User::query()->where('email', $data['email'])->sole();
         $this->assertSame('representative', $representative->role);
         $this->assertTrue($representative->pending_activation);
         $this->assertFalse($representative->mayUseWorkspace('representative'));
-        $this->post(route('representatives.resend', $representative))->assertRedirect()->assertSessionHasErrors('mail');
+        Livewire::test(Workspace::class)->callTableAction('resend', $representative->institution_id)->assertHasNoTableActionErrors();
         $this->assertCount(1, $links);
         $this->travel(61)->seconds();
-        $this->post(route('representatives.resend', $representative))->assertRedirect()->assertSessionHas('notice', 'Invitación reenviada.');
+        Livewire::test(Workspace::class)->callTableAction('resend', $representative->institution_id)->assertHasNoTableActionErrors();
         $this->assertCount(2, $links);
         Auth::logout();
         $this->flushSession();
@@ -157,11 +161,13 @@ class ExamFlowTest extends TestCase
         $this->actingAs($representative)->get(route('dashboard'))->assertRedirect('/representante');
         $this->get('/representante')->assertSee('Colegio Central');
         $this->get('/admin')->assertForbidden();
-        $this->post(route('institutions.store'), $data)->assertForbidden();
-        $this->post(route('teachers.store'), [
-            ...$data, 'email' => 'teacher@example.test', 'institution_id' => 9000, 'role' => 'superuser',
-            'teacher_group' => 'Ciencias',
-        ])->assertRedirect();
+        Filament::setCurrentPanel(Filament::getPanel('representative'));
+        $group = DB::table('groups')->insertGetId(['institution_id'=>$representative->institution_id, 'name'=>'Ciencias']);
+        Livewire::test(Workspace::class)->assertActionDoesNotExist('createInstitution')
+            ->callAction('inviteTeacher', [
+                'name'=>'Docente', 'email'=>'teacher@example.test', 'institution_id'=>9000, 'role'=>'superuser',
+                'group_ids'=>[$group],
+            ])->assertHasNoActionErrors();
 
         $teacher = User::query()->where('email', 'teacher@example.test')->sole();
         $this->assertSame($representative->institution_id, $teacher->institution_id);
@@ -178,7 +184,8 @@ class ExamFlowTest extends TestCase
         $this->flushSession();
         $this->actingAs($teacher)->get(route('dashboard'))->assertRedirect('/docente');
         $this->get('/docente')->assertOk();
-        $this->post(route('teachers.store'), $data)->assertForbidden();
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::test(Workspace::class)->assertActionDoesNotExist('inviteTeacher');
     }
 
     public function test_superuser_can_restrict_teacher_actions_from_shield(): void
@@ -196,7 +203,8 @@ class ExamFlowTest extends TestCase
 
         $this->assertEquals(['workspace.teacher'], $role->permissions()->pluck('name')->all());
         $this->flushSession();
-        $this->actingAs($teacher)->post(route('exams.store'))->assertForbidden();
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        Livewire::actingAs($teacher)->test(Workspace::class)->assertActionDoesNotExist('createExam');
     }
 
     public function test_teacher_can_send_a_student_invitation_with_resend(): void
@@ -213,6 +221,11 @@ class ExamFlowTest extends TestCase
                 new Headers([]),
             );
             $data = json_decode((string) $request->getBody(), true);
+
+            $url = trim(substr($data['text'], strrpos($data['text'], "\n")));
+            $attempt = DB::table('attempts')->sole();
+            $this->assertSame($attempt->token_hash, hash('sha256', basename($url)));
+            $this->assertSame(48 * 3600, $attempt->expires_at - $attempt->created_at);
 
             return $request->getMethod() === 'POST' && $request->getUri()->getPath() === '/emails'
                 && $data['to'] === ['student@example.test'] && str_contains($data['text'], '/oral/');

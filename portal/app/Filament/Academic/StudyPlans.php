@@ -2,12 +2,12 @@
 
 namespace App\Filament\Academic;
 
-use App\Filament\Pages\Workspace;
+use App\Filament\PanelAccess;
 use App\Models\StudyPlan;
 use App\Models\User;
 use App\Services\ModulePermissions;
-use App\Services\Practices;
 use App\Services\StudyPlanService;
+use App\Study\Application\BrowsePlans;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
@@ -19,7 +19,6 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 
 class StudyPlans extends Page implements HasTable
@@ -54,7 +53,7 @@ class StudyPlans extends Page implements HasTable
         /** @var User|null $user */
         $user = auth()->user();
 
-        return Workspace::canAccess()
+        return PanelAccess::canAccess()
             && $user !== null
             && in_array($user->role, ['representative', 'teacher'], true)
             && $user->can('exams.manage')
@@ -116,41 +115,12 @@ class StudyPlans extends Page implements HasTable
 
     private function availableDocuments(): array
     {
-        /** @var User $user */
-        $user = auth()->user();
-
-        return (new Practices($user))
-            ->materials('questions')
-            ->whereNull('materials.parse_job')
-            ->where(function ($q): void {
-                $q->whereNull('materials.usage_mode')
-                    ->orWhere('materials.usage_mode', 'source_document');
-            })
-            ->orderByDesc('materials.id')
-            ->get(['materials.id', 'materials.title', 'materials.page_count'])
-            ->mapWithKeys(fn ($doc): array => [
-                $doc->id => $doc->title.($doc->page_count ? " ({$doc->page_count} págs.)" : ''),
-            ])
-            ->all();
+        return app(BrowsePlans::class)->documents();
     }
 
     private function tableQuery(): Builder
     {
-        /** @var User $user */
-        $user = auth()->user();
-
-        return StudyPlan::query()
-            ->join('materials', 'materials.id', '=', 'study_plans.material_id')
-            ->join('users', 'users.id', '=', 'study_plans.user_id')
-            ->where('study_plans.institution_id', $user->institution_id)
-            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('study_plans.user_id', $user->id))
-            ->select([
-                'study_plans.*',
-                'materials.title as book_title',
-                'materials.page_count as book_pages',
-                'users.name as author_name',
-                DB::raw('(select count(*) from study_plan_messages where study_plan_messages.study_plan_id = study_plans.id) as messages_count'),
-            ]);
+        return app(BrowsePlans::class)->table();
     }
 
     public function table(Table $table): Table
@@ -166,9 +136,7 @@ class StudyPlans extends Page implements HasTable
                 TextColumn::make('title')
                     ->label('Plan / Libro')
                     ->weight('semibold')
-                    ->searchable(query: fn (Builder $q, string $search) => $q
-                        ->orWhereRaw('lower(study_plans.title) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(materials.title) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowsePlans::class)->searchPlan($q, $search))
                     ->description(fn (StudyPlan $record): string => 'Libro: '.($record->book_title ?? '—')),
 
                 TextColumn::make('methodology')
@@ -242,7 +210,8 @@ class StudyPlans extends Page implements HasTable
                         if ($this->activePlanId === $record->id) {
                             $this->closeChat();
                         }
-                        $record->delete();
+                        abort_unless(static::canAccess(), 403);
+                        app(BrowsePlans::class)->remove($record->id);
                         Notification::make()->title('Plan eliminado')->success()->send();
                     }),
             ])
@@ -318,7 +287,7 @@ class StudyPlans extends Page implements HasTable
             return null;
         }
 
-        return $this->findScopedPlan($this->activePlanId)?->load(['messages', 'material']);
+        return app(BrowsePlans::class)->find($this->activePlanId, true);
     }
 
     /**
@@ -336,16 +305,6 @@ class StudyPlans extends Page implements HasTable
 
     private function findScopedPlan(int $planId): ?StudyPlan
     {
-        /** @var User|null $user */
-        $user = auth()->user();
-        if (! $user) {
-            return null;
-        }
-
-        return StudyPlan::query()
-            ->where('id', $planId)
-            ->where('institution_id', $user->institution_id)
-            ->when($user->role === 'teacher', fn (Builder $q) => $q->where('user_id', $user->id))
-            ->first();
+        return app(BrowsePlans::class)->find($planId);
     }
 }

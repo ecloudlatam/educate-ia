@@ -6,6 +6,7 @@ use App\Filament\Academic\Links;
 use App\Models\Exam;
 use App\Models\User;
 use App\Services\Practices;
+use App\Teaching\Application\ListExams;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
@@ -19,7 +20,6 @@ use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use Livewire\Attributes\On;
@@ -38,22 +38,7 @@ class ExamsTable extends Component implements HasForms, HasTable
 
     private function tableQuery(): Builder
     {
-        /** @var User|null $user */
-        $user = Filament::auth()->user() ?? auth()->user();
-        if (! $user || ! $user->can('exams.manage')) {
-            return Exam::query()->whereRaw('1 = 0');
-        }
-
-        return Exam::query()
-            ->join('users', 'users.id', '=', 'exams.user_id')
-            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
-            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'exams'))
-            ->select([
-                'exams.*',
-                'users.name as author_name',
-                'groups.name as group_name',
-                DB::raw('(select count(*) from attempts where attempts.exam_id = exams.id) as attempts_count'),
-            ]);
+        return app(ListExams::class)->table();
     }
 
     public function table(Table $table): Table
@@ -70,9 +55,7 @@ class ExamsTable extends Component implements HasForms, HasTable
                     ->label('Evaluación')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q
-                        ->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(exams.syllabus, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->searchable(query: fn (Builder $q, string $search) => app(ListExams::class)->searchExam($q, $search))
                     ->description(fn (Exam $record) => Str::limit(trim((string) $record->syllabus), 70)),
 
                 TextColumn::make('group_name')
@@ -81,12 +64,12 @@ class ExamsTable extends Component implements HasForms, HasTable
                     ->color('info')
                     ->placeholder('Sin grupo')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(groups.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(ListExams::class)->searchGroup($q, $search)),
 
                 TextColumn::make('author_name')
                     ->label('Académico')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(ListExams::class)->searchAuthor($q, $search)),
 
                 TextColumn::make('questions_count')
                     ->label('Preguntas')
@@ -114,9 +97,7 @@ class ExamsTable extends Component implements HasForms, HasTable
 
                         return $user ? (new Practices($user))->groupOptions() : [];
                     })
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->where('exams.group_id', (int) $data['value'])
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(ListExams::class)->filterGroup($query, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('publish')

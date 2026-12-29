@@ -138,7 +138,7 @@ class DocumentIngestionTest extends TestCase
             userId: $user->id,
             institutionId: $tenant,
         );
-        $job->handle(app(DocumentIngestion::class));
+        $job->handle(app(\App\Documents\Application\ProcessUpload::class));
 
         $this->assertFalse(Storage::disk('local')->exists($staged['pending_path']));
         $this->assertDatabaseHas('materials', ['id' => $materialId, 'parse_job' => 'batch-async-99']);
@@ -194,7 +194,7 @@ class DocumentIngestionTest extends TestCase
         ]);
 
         (new UploadDocumentToMineru($materialId, $staged['pending_path'], 'grande.pdf', 'vlm', true, null, $user->id, $tenant))
-            ->handle(app(DocumentIngestion::class));
+            ->handle(app(\App\Documents\Application\ProcessUpload::class));
 
         $this->assertNotNull($capturedUrl);
         $this->assertStringContainsString('/mineru/source/'.$materialId.'/', (string) $capturedUrl);
@@ -282,7 +282,7 @@ class DocumentIngestionTest extends TestCase
         ]);
 
         (new UploadDocumentToMineru($materialId, $staged['pending_path'], 'libro-258.pdf', 'vlm', true, null, $user->id, $tenant))
-            ->handle(app(DocumentIngestion::class));
+            ->handle(app(\App\Documents\Application\ProcessUpload::class));
 
         $this->assertSame(['1-200', '201-258'], $sentRanges);
         $material = DB::table('materials')->find($materialId);

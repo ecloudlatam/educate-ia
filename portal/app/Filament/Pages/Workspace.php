@@ -2,25 +2,29 @@
 
 namespace App\Filament\Pages;
 
+use App\Access\Application\ManageGroups;
 use App\Filament\Academic\ApiConsumptions;
 use App\Filament\Academic\Documents;
 use App\Filament\Academic\Links;
 use App\Filament\Academic\StudentGroups;
+use App\Invitations\Application\Ports\InstitutionAccounts;
 use App\Models\Attempt;
-use App\Models\Group;
 use App\Models\Institution;
 use App\Models\User;
+use App\Practice\Domain\GroupDenied;
 use App\Services\AccountInvitations;
 use App\Services\ModulePermissions;
 use App\Services\Practices;
 use App\Services\ProctoringTracker;
-use Carbon\Carbon;
+use App\Teaching\Application\BrowseWorkspace;
+use App\Teaching\Application\ManageTeaching;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Get;
 use Filament\Forms\Set;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -32,8 +36,8 @@ use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class Workspace extends Page implements HasTable
 {
@@ -146,7 +150,7 @@ class Workspace extends Page implements HasTable
             return ['content' => 'administration'];
         }
 
-        $institution = DB::table('institutions')->find($user->institution_id);
+        $institution = app(BrowseWorkspace::class)->institution((int) $user->institution_id);
         if ($mode === 'representative') {
             return [
                 'content' => 'representative',
@@ -162,113 +166,32 @@ class Workspace extends Page implements HasTable
 
     private function attemptsBaseQuery(): Builder
     {
-        /** @var User|null $user */
-        $user = Filament::auth()->user();
-        if (! $user || $user->role === 'superuser' || ! $user->can('attempts.review') || ! $user->can(ModulePermissions::EVALUATIONS)) {
-            return Attempt::query()->whereRaw('1 = 0');
-        }
-
-        $dateExpr = 'coalesce(attempts.created_at, attempts.finished_at, attempts.suspended_at, attempts.verified_at, attempts.expires_at)';
-
-        return Attempt::query()
-            ->join('exams', 'attempts.exam_id', '=', 'exams.id')
-            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
-            ->leftJoin('students', 'attempts.student_id', '=', 'students.id')
-            ->tap(fn (Builder $query) => Practices::applyScope($query, $user, 'exams'))
-            ->select([
-                'attempts.*',
-                'exams.title as exam_title',
-                'exams.syllabus as exam_syllabus',
-                'groups.name as group_name',
-                DB::raw('coalesce(attempts.participant, students.name) as display_name'),
-                DB::raw("{$dateExpr} as effective_at"),
-                DB::raw('(select count(*) from oral_calls where oral_calls.attempt_id = attempts.id) as calls_count'),
-                DB::raw('(select count(*) from answers where answers.attempt_id = attempts.id) as answers_count'),
-                DB::raw('(select count(*) from camera_warnings where camera_warnings.attempt_id = attempts.id) as warnings_count'),
-            ]);
+        return app(BrowseWorkspace::class)->attemptsBaseQuery();
     }
 
     private function availableMonths(): array
     {
-        $tz = 'America/Guayaquil';
-        $monthsEs = [
-            '01' => 'Enero', '02' => 'Febrero', '03' => 'Marzo', '04' => 'Abril',
-            '05' => 'Mayo', '06' => 'Junio', '07' => 'Julio', '08' => 'Agosto',
-            '09' => 'Septiembre', '10' => 'Octubre', '11' => 'Noviembre', '12' => 'Diciembre',
-        ];
-
-        $timestamps = $this->attemptsBaseQuery()
-            ->reorder()
-            ->pluck('effective_at')
-            ->filter()
-            ->all();
-
-        $keys = collect($timestamps)
-            ->map(fn ($ts) => now()->setTimestamp((int) $ts)->timezone($tz)->format('Y-m'))
-            ->push(now()->timezone($tz)->format('Y-m'))
-            ->unique()
-            ->sortDesc()
-            ->values();
-
-        $options = [];
-        foreach ($keys as $ym) {
-            [$yr, $mo] = explode('-', $ym);
-            $options[$ym] = ($monthsEs[$mo] ?? $mo).' '.$yr;
-        }
-
-        return $options;
+        return app(BrowseWorkspace::class)->availableMonths();
     }
 
     private function availableCedulas(): array
     {
-        return $this->attemptsBaseQuery()
-            ->reorder()
-            ->whereNotNull('attempts.participant_id')
-            ->where('attempts.participant_id', '!=', '')
-            ->distinct()
-            ->orderBy('attempts.participant_id')
-            ->pluck('attempts.participant_id', 'attempts.participant_id')
-            ->all();
+        return app(BrowseWorkspace::class)->availableCedulas();
     }
 
     private function availableExams(): array
     {
-        /** @var User|null $user */
-        $user = Filament::auth()->user();
-        if (! $user || $user->role === 'superuser' || ! $user->can('attempts.review')) {
-            return [];
-        }
-
-        return Practices::applyScope(DB::table('exams'), $user, 'exams')
-            ->orderBy('title')
-            ->pluck('title', 'id')
-            ->all();
+        return app(BrowseWorkspace::class)->availableExams();
     }
 
     private function availableGroups(): array
     {
-        /** @var User|null $user */
-        $user = Filament::auth()->user();
-        if (! $user || $user->role === 'superuser') {
-            return [];
-        }
-
-        return (new Practices($user))->groupOptions();
+        return app(BrowseWorkspace::class)->availableGroups();
     }
 
     private function institutionGroupOptions(): array
     {
-        /** @var User|null $user */
-        $user = Filament::auth()->user();
-        if (! $user || ! $user->institution_id) {
-            return [];
-        }
-
-        return DB::table('groups')
-            ->where('institution_id', $user->institution_id)
-            ->orderBy('name')
-            ->pluck('name', 'id')
-            ->all();
+        return app(BrowseWorkspace::class)->institutionGroupOptions();
     }
 
     public function reportPdfUrl(): string
@@ -298,17 +221,7 @@ class Workspace extends Page implements HasTable
         return $table
             ->heading('Instituciones registradas')
             ->description('Cada enlace de activación dura 24 horas. Puedes reenviar una invitación un minuto después del último envío.')
-            ->query(fn (): Builder => Institution::query()
-                ->leftJoin('users', function ($join) {
-                    $join->on('users.institution_id', '=', 'institutions.id')->where('users.role', 'representative');
-                })
-                ->select([
-                    'institutions.*',
-                    'users.name as representative_name',
-                    'users.email as representative_email',
-                    'users.id as representative_id',
-                    'users.pending_activation',
-                ]))
+            ->query(fn (): Builder => app(BrowseWorkspace::class)->institutions())
             ->defaultSort('institutions.name', 'asc')
             ->searchable()
             ->searchPlaceholder('Buscar institución, representante o correo…')
@@ -317,18 +230,18 @@ class Workspace extends Page implements HasTable
                     ->label('Institución')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(institutions.name) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowseWorkspace::class)->searchInstitution($q, $search)),
 
                 TextColumn::make('representative_name')
                     ->label('Representante')
                     ->placeholder('Sin asignar')
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(users.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowseWorkspace::class)->searchRepresentative($q, $search)),
 
                 TextColumn::make('representative_email')
                     ->label('Correo')
                     ->placeholder('—')
                     ->copyable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(coalesce(users.email, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowseWorkspace::class)->searchContact($q, $search)),
 
                 TextColumn::make('status_label')
                     ->label('Estado')
@@ -350,11 +263,7 @@ class Workspace extends Page implements HasTable
                         'active' => 'Cuenta activa',
                         'pending' => 'Pendiente de activación',
                     ])
-                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
-                        'active' => $query->whereNotNull('users.id')->where('users.pending_activation', false),
-                        'pending' => $query->where('users.pending_activation', true),
-                        default => $query,
-                    }),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterActivation($query, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('resend')
@@ -363,7 +272,8 @@ class Workspace extends Page implements HasTable
                     ->color('gray')
                     ->visible(fn (Institution $record) => (bool) $record->pending_activation && $record->representative_id)
                     ->action(function (Institution $record): void {
-                        $rep = User::query()->where('role', 'representative')->where('pending_activation', true)->findOrFail($record->representative_id);
+                        abort_unless(auth()->user()->mayUseWorkspace('superuser'), 403);
+                        $rep = app(BrowseWorkspace::class)->pendingRepresentative($record->representative_id);
                         $result = app(AccountInvitations::class)->send($rep, 'Invitación reenviada.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
@@ -376,15 +286,11 @@ class Workspace extends Page implements HasTable
 
     private function teachersTable(Table $table): Table
     {
-        /** @var User $actor */
-        $actor = Filament::auth()->user();
 
         return $table
             ->heading('Académicos')
             ->description('Administra grupos, permisos por módulo y reenvía invitaciones pendientes.')
-            ->query(fn (): Builder => User::query()
-                ->where('institution_id', $actor->institution_id)
-                ->where('role', 'teacher'))
+            ->query(fn (): Builder => app(BrowseWorkspace::class)->teachers())
             ->defaultSort('teacher_group', 'asc')
             ->searchable()
             ->searchPlaceholder('Buscar académico, correo o grupo…')
@@ -393,20 +299,20 @@ class Workspace extends Page implements HasTable
                     ->label('Académico')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowseWorkspace::class)->searchTeacher($q, $search)),
 
                 TextColumn::make('email')
                     ->label('Correo')
                     ->copyable()
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.email) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(BrowseWorkspace::class)->searchEmail($q, $search)),
 
                 TextColumn::make('assigned_groups')
                     ->label('Grupos')
                     ->badge()
                     ->color('info')
                     ->state(function (User $record): array {
-                        $names = $record->groups()->orderBy('groups.name')->pluck('groups.name')->all();
+                        $names = array_values(app(BrowseWorkspace::class)->memberships($record->id));
 
                         return $names !== [] ? $names : ($record->teacher_group ? [$record->teacher_group] : []);
                     })
@@ -431,9 +337,7 @@ class Workspace extends Page implements HasTable
                     ->placeholder('Todos los grupos')
                     ->searchable()
                     ->options(fn () => $this->institutionGroupOptions())
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->whereHas('groups', fn (Builder $g) => $g->where('groups.id', (int) $data['value']))
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterMembership($query, $data)),
 
                 SelectFilter::make('status')
                     ->label('Estado')
@@ -442,11 +346,7 @@ class Workspace extends Page implements HasTable
                         'active' => 'Activos',
                         'pending' => 'Invitación pendiente',
                     ])
-                    ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
-                        'active' => $query->where('pending_activation', false),
-                        'pending' => $query->where('pending_activation', true),
-                        default => $query,
-                    }),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterTeacherStatus($query, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->filtersFormColumns(2)
             ->actions([
@@ -475,7 +375,7 @@ class Workspace extends Page implements HasTable
                     ->icon('heroicon-o-user-group')
                     ->color('gray')
                     ->visible(fn () => auth()->user()->can('teachers.manage'))
-                    ->fillForm(fn (User $record) => ['group_ids' => $record->groupIds()])
+                    ->fillForm(fn (User $record) => ['group_ids' => array_keys(app(BrowseWorkspace::class)->memberships($record->id))])
                     ->form([
                         Select::make('group_ids')
                             ->label('Grupos asignados')
@@ -486,7 +386,7 @@ class Workspace extends Page implements HasTable
                     ])
                     ->action(function (User $record, array $data): void {
                         abort_unless(auth()->user()->can('teachers.manage') && auth()->user()->institution_id === $record->institution_id && $record->role === 'teacher', 403);
-                        $record->syncInstitutionGroups($data['group_ids'] ?? []);
+                        app(ManageGroups::class)->assign($record->id, $data['group_ids'] ?? []);
                         Notification::make()->success()->title('Grupos actualizados.')->send();
                     }),
 
@@ -511,7 +411,6 @@ class Workspace extends Page implements HasTable
     {
         $tz = 'America/Guayaquil';
         $maxStrikes = app(ProctoringTracker::class)->maxStrikes();
-        $dateExpr = 'coalesce(attempts.created_at, attempts.finished_at, attempts.suspended_at, attempts.verified_at, attempts.expires_at)';
 
         return $table
             ->heading('Llamadas y resultados')
@@ -525,7 +424,7 @@ class Workspace extends Page implements HasTable
                 TextColumn::make('effective_at')
                     ->label('Fecha (EC)')
                     ->formatStateUsing(fn ($state) => $state ? now()->setTimestamp((int) $state)->timezone($tz)->format('d/m/Y H:i') : '—')
-                    ->sortable(query: fn (Builder $query, string $direction) => $query->orderByRaw("{$dateExpr} {$direction}")),
+                    ->sortable(query: fn (Builder $query, string $direction) => app(BrowseWorkspace::class)->sortAttemptDate($query, $direction)),
 
                 TextColumn::make('participant_id')
                     ->label('Cédula')
@@ -533,19 +432,17 @@ class Workspace extends Page implements HasTable
                     ->copyable()
                     ->copyMessage('Cédula copiada')
                     ->sortable()
-                    ->searchable(query: fn (Builder $query, string $search) => $query->orWhereRaw('lower(coalesce(attempts.participant_id, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $query, string $search) => app(BrowseWorkspace::class)->searchIdentification($query, $search)),
 
                 TextColumn::make('display_name')
                     ->label('Participante')
                     ->weight('semibold')
-                    ->searchable(query: fn (Builder $query, string $search) => $query->orWhereRaw('lower(coalesce(attempts.participant, students.name, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $query, string $search) => app(BrowseWorkspace::class)->searchParticipant($query, $search)),
 
                 TextColumn::make('exam_title')
                     ->label('Evaluación')
                     ->description(fn (Attempt $record) => Str::limit(trim((string) $record->exam_syllabus), 52))
-                    ->searchable(query: fn (Builder $query, string $search) => $query
-                        ->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(exams.syllabus, \'\')) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $query, string $search) => app(BrowseWorkspace::class)->searchExam($query, $search)),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -599,43 +496,28 @@ class Workspace extends Page implements HasTable
                     ->placeholder('Todos los grupos')
                     ->searchable()
                     ->options(fn () => $this->availableGroups())
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->where('exams.group_id', (int) $data['value'])
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterGroup($query, $data)),
 
                 SelectFilter::make('cedula')
                     ->label('Cédula')
                     ->placeholder('Todas las cédulas')
                     ->searchable()
                     ->options(fn () => $this->availableCedulas())
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->where('attempts.participant_id', $data['value'])
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterParticipant($query, $data)),
 
                 SelectFilter::make('month')
                     ->label('Mes')
                     ->placeholder('Todos los meses')
                     ->searchable()
                     ->options(fn () => $this->availableMonths())
-                    ->query(function (Builder $query, array $data) use ($tz, $dateExpr): Builder {
-                        $month = $data['value'] ?? null;
-                        if (! filled($month) || ! preg_match('/^\d{4}-\d{2}$/', $month)) {
-                            return $query;
-                        }
-                        $start = Carbon::createFromFormat('Y-m', $month, $tz)->startOfMonth()->timestamp;
-                        $end = Carbon::createFromFormat('Y-m', $month, $tz)->endOfMonth()->timestamp;
-
-                        return $query->whereRaw("{$dateExpr} between ? and ?", [$start, $end]);
-                    }),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterMonth($query, $data)),
 
                 SelectFilter::make('exam_id')
                     ->label('Evaluación')
                     ->placeholder('Todas las evaluaciones')
                     ->searchable()
                     ->options(fn () => $this->availableExams())
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->where('attempts.exam_id', (int) $data['value'])
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterExam($query, $data)),
 
                 SelectFilter::make('status')
                     ->label('Estado')
@@ -645,14 +527,7 @@ class Workspace extends Page implements HasTable
                         'suspended' => 'Suspendidos',
                         'pending' => 'Pendientes',
                     ])
-                    ->query(function (Builder $query, array $data): Builder {
-                        return match ($data['value'] ?? null) {
-                            'suspended' => $query->whereNotNull('attempts.suspended_at'),
-                            'finished' => $query->whereNotNull('attempts.finished_at')->whereNull('attempts.suspended_at'),
-                            'pending' => $query->whereNull('attempts.finished_at')->whereNull('attempts.suspended_at'),
-                            default => $query,
-                        };
-                    }),
+                    ->query(fn (Builder $query, array $data) => app(BrowseWorkspace::class)->filterAttemptStatus($query, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->filtersFormColumns(5)
             ->headerActions([
@@ -702,17 +577,7 @@ class Workspace extends Page implements HasTable
                     ->action(function (array $data): void {
                         abort_unless(auth()->user()->mayUseWorkspace('superuser'), 403);
                         $invitations = app(AccountInvitations::class);
-                        $representative = DB::transaction(function () use ($data, $invitations): User {
-                            $institution = DB::table('institutions')->insertGetId(['name' => $data['institution']]);
-                            $generalGroupId = Group::ensureGeneralForInstitution($institution);
-
-                            $rep = $invitations->createAccount([
-                                ...$data, 'password' => Str::random(48), 'pending_activation' => true,
-                            ], 'representative', $institution);
-                            $rep->syncInstitutionGroups([$generalGroupId]);
-
-                            return $rep;
-                        });
+                        $representative = app(InstitutionAccounts::class)->representative($data);
                         $result = $invitations->send($representative, 'Institución creada e invitación enviada.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
@@ -748,18 +613,8 @@ class Workspace extends Page implements HasTable
                     ])
                     ->action(function (array $data): void {
                         $actor = auth()->user();
-                        abort_unless($actor->mayUseWorkspace('representative'), 403);
-                        $invitations = app(AccountInvitations::class);
-                        $teacher = $invitations->createAccount([
-                            'name' => $data['name'],
-                            'email' => $data['email'],
-                            'password' => Str::random(48),
-                            'pending_activation' => true,
-                        ], 'teacher', (int) $actor->institution_id, $data['modules'] ?? ModulePermissions::defaultsForAcademic());
-                        if (! empty($data['group_ids'])) {
-                            $teacher->syncInstitutionGroups($data['group_ids']);
-                        }
-                        $result = $invitations->send($teacher, 'Invitación enviada al académico.');
+                        abort_unless($actor->mayUseWorkspace('representative') && $actor->can('teachers.manage'), 403);
+                        $result = app(ManageGroups::class)->invite($data, 'Invitación enviada al académico.');
                         $notification = Notification::make()->title($result['message']);
                         $result['ok'] ? $notification->success()->send() : $notification->warning()->send();
                     }),
@@ -773,10 +628,11 @@ class Workspace extends Page implements HasTable
         $fields = [
             Select::make('questions_template')->label('Cuestionario virtual para la llamada')
                 ->helperText('Elige un cuestionario creado en el Generador de preguntas. La persona escuchará solo las preguntas.')
-                ->options(fn () => $this->library()->virtualQuestionnaires()->pluck('title', 'id'))
+                ->options(fn () => app(BrowseWorkspace::class)->templates())
                 ->searchable()->required()->live()
-                ->afterStateUpdated(function (Set $set, \Filament\Forms\Get $get, $state): void {
-                    $source = $state ? $this->library()->virtualQuestionnaires()->where('id', $state)->firstOrFail() : null;
+                ->in(fn () => array_keys(app(BrowseWorkspace::class)->templates()))
+                ->afterStateUpdated(function (Set $set, Get $get, $state): void {
+                    $source = $state ? app(BrowseWorkspace::class)->template((int) $state) : null;
                     if (blank($get('title'))) {
                         $set('title', $source?->title);
                     }
@@ -788,9 +644,9 @@ class Workspace extends Page implements HasTable
             Textarea::make('questions')->label('Preguntas de la llamada')->disabled()->rows(5),
             Textarea::make('expected')->label('Respuestas esperadas para la revisión')->disabled()->rows(5),
             Select::make('rubric_template')->label('Rúbrica de la biblioteca')->searchable()
-                ->options(fn () => $this->library()->materials('rubric')->pluck('title', 'id'))
+                ->options(fn () => app(BrowseWorkspace::class)->rubrics())
                 ->dehydrated(false)->live()->afterStateUpdated(fn (Set $set, $state) => $set('rubric',
-                    $state ? $this->library()->materials('rubric')->where('id', $state)->firstOrFail()->body : '')),
+                    $state ? app(BrowseWorkspace::class)->rubric((int) $state) : '')),
             Textarea::make('rubric')->label('Rúbrica')->required()->rows(3)->maxLength(16000),
         ];
 
@@ -798,7 +654,7 @@ class Workspace extends Page implements HasTable
             if (empty($arguments['questionnaire'])) {
                 return [];
             }
-            $source = $this->library()->virtualQuestionnaires()->where('id', (int) $arguments['questionnaire'])->first();
+            $source = app(BrowseWorkspace::class)->template((int) $arguments['questionnaire']);
             abort_unless($source, 404);
 
             return [
@@ -808,11 +664,15 @@ class Workspace extends Page implements HasTable
                 'expected' => $source->expected,
             ];
         })->action(function (array $data) {
-            $library = $this->library();
-            $groupId = $library->resolveGroupId(null);
-            $data = [...$data, ...$library->callContent((int) $data['questions_template'])];
-            unset($data['questions_template']);
-            DB::table('exams')->insert([...$data, 'group_id' => $groupId, 'institution_id' => auth()->user()->institution_id, 'user_id' => auth()->id()]);
+            $actor = auth()->user();
+            abort_unless($actor->can('exams.manage') && $actor->can(ModulePermissions::EVALUATIONS), 403);
+            try {
+                abort_unless(app(ManageTeaching::class)->createExam($actor, $data, null), 404);
+            } catch (GroupDenied $error) {
+                abort(403, $error->getMessage());
+            } catch (\DomainException|\UnexpectedValueException $error) {
+                throw ValidationException::withMessages(['mountedActionsData.0.questions_template' => $error->getMessage()]);
+            }
             $this->examsVersion++;
             $this->dispatch('exams-updated');
             Notification::make()->success()->title('Evaluación creada.')->send();

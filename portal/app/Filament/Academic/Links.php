@@ -4,8 +4,9 @@ namespace App\Filament\Academic;
 
 use App\Filament\Pages\AcademicPage;
 use App\Models\PracticeLink;
+use App\Practice\Application\ManageLinks;
+use App\Practice\Domain\LinkStatus;
 use App\Services\ModulePermissions;
-use App\Services\Practices;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Tables;
@@ -17,7 +18,6 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\DB;
 
 class Links extends AcademicPage implements HasTable
 {
@@ -40,22 +40,7 @@ class Links extends AcademicPage implements HasTable
 
     private function tableQuery(): Builder
     {
-        $user = auth()->user();
-
-        return PracticeLink::query()
-            ->join('exams', 'practice_links.exam_id', '=', 'exams.id')
-            ->join('users', 'users.id', '=', 'practice_links.user_id')
-            ->leftJoin('groups', 'groups.id', '=', 'exams.group_id')
-            ->leftJoin('student_groups', 'student_groups.id', '=', 'practice_links.student_group_id')
-            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'exams'))
-            ->select([
-                'practice_links.*',
-                'exams.title as exam_title',
-                'groups.name as group_name',
-                'student_groups.name as student_group_name',
-                'users.name as author_name',
-                DB::raw('(select count(*) from attempts where attempts.practice_link_id = practice_links.id) as attempts_count'),
-            ]);
+        return app(ManageLinks::class)->table();
     }
 
     private function publicUrl(PracticeLink $record): string
@@ -65,7 +50,7 @@ class Links extends AcademicPage implements HasTable
 
     private function isActive(PracticeLink $record): bool
     {
-        return empty($record->revoked_at) && (int) $record->expires_at > now()->timestamp;
+        return LinkStatus::check($record, now()->timestamp) === null;
     }
 
     public function table(Table $table): Table
@@ -83,7 +68,7 @@ class Links extends AcademicPage implements HasTable
                     ->label('Evaluación')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(exams.title) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(ManageLinks::class)->searchTitle($q, $search)),
 
                 TextColumn::make('group_name')
                     ->label('Grupo')
@@ -101,7 +86,7 @@ class Links extends AcademicPage implements HasTable
                 TextColumn::make('author_name')
                     ->label('Académico')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q->orWhereRaw('lower(users.name) like ?', ['%'.mb_strtolower($search).'%'])),
+                    ->searchable(query: fn (Builder $q, string $search) => app(ManageLinks::class)->searchAuthor($q, $search)),
 
                 TextColumn::make('created_at')
                     ->label('Creado (EC)')
@@ -144,9 +129,7 @@ class Links extends AcademicPage implements HasTable
                     ->placeholder('Todos los grupos')
                     ->searchable()
                     ->options(fn () => $this->library()->groupOptions())
-                    ->query(fn (Builder $query, array $data): Builder => filled($data['value'] ?? null)
-                        ? $query->where('exams.group_id', (int) $data['value'])
-                        : $query),
+                    ->query(fn (Builder $query, array $data) => app(ManageLinks::class)->filterGroup($query, $data)),
 
                 SelectFilter::make('status')
                     ->label('Estado')
@@ -156,16 +139,7 @@ class Links extends AcademicPage implements HasTable
                         'revoked' => 'Revocados',
                         'expired' => 'Vencidos',
                     ])
-                    ->query(function (Builder $query, array $data): Builder {
-                        $now = now()->timestamp;
-
-                        return match ($data['value'] ?? null) {
-                            'active' => $query->whereNull('practice_links.revoked_at')->where('practice_links.expires_at', '>', $now),
-                            'revoked' => $query->whereNotNull('practice_links.revoked_at'),
-                            'expired' => $query->whereNull('practice_links.revoked_at')->where('practice_links.expires_at', '<=', $now),
-                            default => $query,
-                        };
-                    }),
+                    ->query(fn (Builder $query, array $data) => app(ManageLinks::class)->filterStatus($query, $data)),
             ], layout: FiltersLayout::AboveContent)
             ->actions([
                 Tables\Actions\Action::make('copy')
@@ -193,8 +167,8 @@ class Links extends AcademicPage implements HasTable
                     ->requiresConfirmation()
                     ->modalDescription('Se cerrará el acceso, incluso para intentos en curso.')
                     ->action(function (PracticeLink $record): void {
-                        $owned = $this->library()->links()->where('practice_links.id', $record->id)->firstOrFail();
-                        DB::table('practice_links')->where('id', $owned->id)->update(['revoked_at' => now()->timestamp]);
+                        abort_unless(static::canAccess(), 403);
+                        app(ManageLinks::class)->revoke((int) $record->id);
                         Notification::make()->success()->title('Enlace revocado.')->send();
                     }),
             ])
@@ -206,8 +180,8 @@ class Links extends AcademicPage implements HasTable
     public function revokeAction(): Action
     {
         return Action::make('revoke')->label('Revocar')->color('danger')->requiresConfirmation()->modalDescription('Se cerrará el acceso, incluso para intentos en curso.')->action(function (array $arguments) {
-            $record = $this->library()->links()->where('practice_links.id', $arguments['id'])->firstOrFail();
-            DB::table('practice_links')->where('id', $record->id)->update(['revoked_at' => now()->timestamp]);
+            abort_unless(static::canAccess(), 403);
+            app(ManageLinks::class)->revoke((int) $arguments['id']);
         });
     }
 }

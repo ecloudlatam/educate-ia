@@ -2,11 +2,11 @@
 
 namespace App\Filament\Academic;
 
-use App\Filament\Pages\Workspace;
+use App\Filament\PanelAccess;
 use App\Models\StudentGroup;
 use App\Models\User;
+use App\Practice\Application\ManageStudentGroups;
 use App\Services\ModulePermissions;
-use App\Services\Practices;
 use App\Services\StudentRosterImporter;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
@@ -20,7 +20,6 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 use Illuminate\Validation\Rule;
 
@@ -50,7 +49,7 @@ class StudentGroups extends Page implements HasTable
         /** @var User|null $user */
         $user = auth()->user();
 
-        return Workspace::canAccess()
+        return PanelAccess::canAccess()
             && $user !== null
             && in_array($user->role, ['representative', 'teacher'], true)
             && $user->can(ModulePermissions::STUDENT_GROUPS);
@@ -58,21 +57,7 @@ class StudentGroups extends Page implements HasTable
 
     private function tableQuery(): Builder
     {
-        /** @var User $user */
-        $user = auth()->user();
-
-        $query = StudentGroup::query()
-            ->leftJoin('groups', 'groups.id', '=', 'student_groups.group_id')
-            ->join('users', 'users.id', '=', 'student_groups.user_id')
-            ->tap(fn (Builder $q) => Practices::applyScope($q, $user, 'student_groups'))
-            ->select([
-                'student_groups.*',
-                'groups.name as team_group_name',
-                'users.name as author_name',
-                DB::raw('(select count(*) from student_group_members where student_group_members.student_group_id = student_groups.id) as members_count'),
-            ]);
-
-        return $query;
+        return app(ManageStudentGroups::class)->table();
     }
 
     public function table(Table $table): Table
@@ -89,9 +74,7 @@ class StudentGroups extends Page implements HasTable
                     ->label('Grupo de estudiantes')
                     ->weight('semibold')
                     ->sortable()
-                    ->searchable(query: fn (Builder $q, string $search) => $q
-                        ->orWhereRaw('lower(student_groups.name) like ?', ['%'.mb_strtolower($search).'%'])
-                        ->orWhereRaw('lower(coalesce(student_groups.description, \'\')) like ?', ['%'.mb_strtolower($search).'%']))
+                    ->searchable(query: fn (Builder $q, string $search) => app(ManageStudentGroups::class)->searchGroup($q, $search))
                     ->description(fn (StudentGroup $record) => $record->description ?: 'Sin descripción'),
 
                 TextColumn::make('members_count')
@@ -120,10 +103,7 @@ class StudentGroups extends Page implements HasTable
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Cerrar')
                     ->modalContent(function (StudentGroup $record): HtmlString {
-                        $members = DB::table('student_group_members')
-                            ->where('student_group_id', $record->id)
-                            ->orderBy('identification')
-                            ->get();
+                        $members = app(ManageStudentGroups::class)->members($record->id);
 
                         if ($members->isEmpty()) {
                             return new HtmlString('<p class="text-sm text-gray-500">Este grupo aún no tiene estudiantes cargados. Usa «Cargar nómina» para agregar cédulas manualmente o desde archivo.</p>');
@@ -168,7 +148,7 @@ class StudentGroups extends Page implements HasTable
                             ->storeFiles(false),
                     ])
                     ->action(function (StudentGroup $record, array $data): void {
-                        abort_unless(static::canAccess() && $this->tableQuery()->where('student_groups.id', $record->id)->exists(), 403);
+                        abort_unless(static::canAccess() && app(ManageStudentGroups::class)->canAccess($record->id), 403);
                         $importer = app(StudentRosterImporter::class);
                         $entries = [];
                         if (filled($data['manual_list'] ?? null)) {
@@ -204,8 +184,8 @@ class StudentGroups extends Page implements HasTable
                     ->requiresConfirmation()
                     ->modalDescription('Se eliminará este grupo de estudiantes y su nómina. Los intentos históricos se conservan.')
                     ->action(function (StudentGroup $record): void {
-                        abort_unless(static::canAccess() && $this->tableQuery()->where('student_groups.id', $record->id)->exists(), 403);
-                        $record->delete();
+                        abort_unless(static::canAccess(), 403);
+                        app(ManageStudentGroups::class)->remove($record->id);
                         Notification::make()->success()->title('Grupo de estudiantes eliminado.')->send();
                     }),
             ])
@@ -241,22 +221,7 @@ class StudentGroups extends Page implements HasTable
                 ])
                 ->action(function (array $data): void {
                     abort_unless(static::canAccess(), 403);
-                    $practices = new Practices(auth()->user());
-                    $group = StudentGroup::query()->create([
-                        'institution_id' => auth()->user()->institution_id,
-                        'group_id' => $practices->resolveGroupId(null),
-                        'user_id' => auth()->id(),
-                        'name' => trim($data['name']),
-                        'description' => filled($data['description'] ?? null) ? trim($data['description']) : null,
-                    ]);
-
-                    if (filled($data['initial_list'] ?? null)) {
-                        $importer = app(StudentRosterImporter::class);
-                        $entries = $importer->parseText((string) $data['initial_list']);
-                        if ($entries !== []) {
-                            $importer->syncEntries($group, $entries);
-                        }
-                    }
+                    app(ManageStudentGroups::class)->create($data);
 
                     Notification::make()->success()->title('Grupo de estudiantes creado.')->send();
                 }),
