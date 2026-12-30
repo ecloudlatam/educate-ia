@@ -127,6 +127,9 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
                         parsed = TurnIntentOutput(intent="revise_plan", feedback="que enfoque")
                     elif "genera el pdf del plan" in prompt_lower:
                         parsed = TurnIntentOutput(intent="question", reply="")
+                    elif "sí, estoy de acuerdo" in prompt_lower:
+                        # Even if LLM outputs approve_summary or question, confirming an existing ERCA plan must generate the Word plan
+                        parsed = TurnIntentOutput(intent="approve_summary", reply="")
                     elif "genera una prueba pdf" in prompt_lower:
                         parsed = TurnIntentOutput(
                             intent="generate_document",
@@ -348,7 +351,29 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(t4["plan_updated"])
         self.assertIn("experimento grupal", t4["plan_json"]["phases"][0]["development"])
 
-        # 6. Direct PDF request for study plan routes immediately to generate_document (study_plan_doc)
+        # 6. Natural user confirmation in chat (without saying 'Word' or clicking buttons) generates study_plan_doc Word
+        t_confirm_word = await study_plan_api.run_study_plan_turn(
+            StudyPlanTurnRequest(
+                material_id=1,
+                book_title="Ciencias 8vo",
+                stage="plan_generated",
+                page_count=40,
+                sections=sections,
+                page_start=10,
+                page_end=20,
+                scope_summary=t3["scope_summary"],
+                slice_excerpt="[Página 10] Evaporación y condensación.",
+                current_plan=t4["plan_json"],
+                user_message="Sí, estoy de acuerdo, adelante",
+                thread_id=thread_id,
+            )
+        )
+        self.assertEqual(t_confirm_word["intent"], "generate_document")
+        self.assertTrue(t_confirm_word["document_updated"])
+        self.assertEqual(t_confirm_word["generated_document"]["document_kind"], "study_plan_doc")
+        self.assertGreaterEqual(len(t_confirm_word["generated_document"]["table_rows"]), 1)
+
+        # 7. Direct PDF/Word request for study plan routes immediately to generate_document (study_plan_doc)
         t_doc_plan = await study_plan_api.run_study_plan_turn(
             StudyPlanTurnRequest(
                 material_id=1,

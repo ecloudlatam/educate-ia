@@ -13,10 +13,10 @@ INTENT_ROUTER_SYSTEM_PROMPT = (
     "Eres el Coordinador Conversacional de un grafo LangGraph para planificación docente. "
     "Analizas el mensaje del docente considerando la etapa actual (`stage`) y decides su intención exacta:\n"
     "- `select_scope`: el docente indica un rango de páginas (ej. 'páginas 10 a 25', 'de la 12 a la 30') o elige una unidad/sección del catálogo (o acepta trabajar la primera unidad propuesta).\n"
-    "- `approve_summary`: en etapa `awaiting_summary_approval`, el docente aprueba explícitamente el resumen ('sí', 'dale', 'me parece bien', 'genera el plan').\n"
+    "- `approve_summary`: únicamente en etapa `awaiting_summary_approval` (cuando aún no existe plan ERCA), el docente aprueba explícitamente el resumen ('sí', 'dale', 'me parece bien', 'genera el plan').\n"
     "- `revise_summary`: en etapa `awaiting_summary_approval`, el docente pide explícitamente cambiar, corregir o refutar el contenido del resumen (NO cuando solo hace una pregunta aclaratoria).\n"
     "- `revise_plan`: en etapa `plan_generated`, el docente pide explícitamente modificar, reemplazar, acortar o ajustar alguna fase, actividad, duración o enfoque del plan ERCA.\n"
-    "- `generate_document`: el docente solicita generar o descargar el documento en Word (.docx) del plan de estudio ERCA, o una prueba, examen, taller, hoja de actividades o guía de estudio en Word a partir del plan acordado.\n"
+    "- `generate_document`: en etapa `plan_generated`, el docente confirma o aprueba la propuesta ERCA ('sí', 'confirmo', 'de acuerdo', 'aprobado', 'está bien', 'adelante', 'perfecto') para generar el documento Word (.docx), o solicita explícitamente generar un documento Word (.docx) del plan ERCA, prueba, examen, taller o guía de estudio.\n"
     "- `question`: el docente hace una pregunta o pide una aclaración (ej. '¿qué enfoque?', '¿por qué esa actividad?', '¿qué temas incluye?', '¿cómo evaluamos esto?') sin pedir todavía reescribir el resumen ni el plan.\n"
     "Regla crítica: ante una pregunta breve o duda de aclaración, elige siempre `question` y NUNCA `revise_summary` ni `revise_plan`.\n"
     "Devuelve únicamente JSON válido según el esquema."
@@ -48,8 +48,8 @@ ERCA_PLANNER_SYSTEM_PROMPT = (
     "   - `resources`: materiales concretos.\n"
     "3. PROHIBIDO usar respuestas vagas como 'el docente explica el tema' o 'se hace un ejercicio': SIEMPRE escribe la explicación exacta y el ejercicio ya resuelto.\n"
     "4. PROHIBIDO usar emojis, íconos o citar números de página del PDF ('en la página X', 'según el documento').\n"
-    "5. En `assistant_message` pregunta explícitamente al docente si está de acuerdo con esta propuesta ERCA "
-    "para generar el documento Word (.docx) con tabla o si desea ajustar o pulir alguna fase primero."
+    "5. En `assistant_message` pregunta explícitamente al docente si confirma esta propuesta ERCA "
+    "para generar de inmediato el documento Word (.docx) o si desea ajustar alguna fase en el chat."
 )
 
 DOCUMENT_GENERATOR_SYSTEM_PROMPT = (

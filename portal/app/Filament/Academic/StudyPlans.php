@@ -10,6 +10,7 @@ use App\Services\StudyPlanService;
 use App\Study\Application\BrowsePlans;
 use App\Study\Infrastructure\ChatImages;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -20,7 +21,6 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\HtmlString;
 
 class StudyPlans extends Page implements HasTable
 {
@@ -43,8 +43,6 @@ class StudyPlans extends Page implements HasTable
     public array $chatImages = [];
 
     public string $chatInput = '';
-
-    public string $sidebarTab = 'index';
 
     public static function getRoutePath(): string
     {
@@ -69,8 +67,8 @@ class StudyPlans extends Page implements HasTable
             Action::make('create_plan')
                 ->label('Nuevo plan de estudio')
                 ->icon('heroicon-o-sparkles')
-                ->modalHeading('Iniciar chat de planificación')
-                ->modalDescription('Selecciona un libro cargado en Documentos y la metodología pedagógica. El agente resumirá el libro y te preguntará qué páginas o unidad planificar.')
+                ->modalHeading('Iniciar chat de planificación ERCA')
+                ->modalDescription('Selecciona un libro cargado en Documentos. El diseño pedagógico ERCA queda activo por defecto y el agente te guiará por chat hasta generar el Word.')
                 ->modalSubmitActionLabel('Crear e iniciar chat')
                 ->form([
                     Select::make('material_id')
@@ -79,11 +77,8 @@ class StudyPlans extends Page implements HasTable
                         ->searchable()
                         ->required()
                         ->helperText('Solo aparecen documentos ya procesados en la sección Documentos.'),
-                    Select::make('methodology')
-                        ->label('Metodología pedagógica')
-                        ->options(StudyPlanService::METHODOLOGIES)
-                        ->default('erca')
-                        ->required(),
+                    Hidden::make('methodology')
+                        ->default('erca'),
                     TextInput::make('title')
                         ->label('Nombre del plan (opcional)')
                         ->placeholder('Ej. Planificación Unidad 2 - Ciencias')
@@ -193,20 +188,6 @@ class StudyPlans extends Page implements HasTable
                     ->color('primary')
                     ->action(fn (StudyPlan $record) => $this->openChat($record->id)),
 
-                Tables\Actions\Action::make('view_json')
-                    ->label('JSON')
-                    ->icon('heroicon-o-code-bracket')
-                    ->color('gray')
-                    ->visible(fn (StudyPlan $record): bool => is_array($record->plan_json) && $record->plan_json !== [])
-                    ->modalHeading(fn (StudyPlan $record): string => "JSON · {$record->title}")
-                    ->modalSubmitAction(false)
-                    ->modalCancelActionLabel('Cerrar')
-                    ->modalContent(fn (StudyPlan $record): HtmlString => new HtmlString(
-                        '<pre style="max-height:65vh;overflow:auto;padding:1rem;border-radius:0.5rem;background:#0f172a;color:#e2e8f0;font-size:12px;line-height:1.5;">'
-                        .e(json_encode($record->plan_json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE))
-                        .'</pre>'
-                    )),
-
                 Tables\Actions\Action::make('delete')
                     ->label('Eliminar')
                     ->icon('heroicon-o-trash')
@@ -234,7 +215,6 @@ class StudyPlans extends Page implements HasTable
         $this->activePlanId = $plan->id;
         $this->chatInput = '';
         $this->chatImages = [];
-        $this->sidebarTab = 'index';
         $this->dispatch('open-modal', id: 'study-plan-chat-modal');
     }
 
@@ -244,12 +224,6 @@ class StudyPlans extends Page implements HasTable
         $this->chatInput = '';
         $this->chatImages = [];
         $this->dispatch('close-modal', id: 'study-plan-chat-modal');
-    }
-
-    public function useQuickPrompt(string $prompt): void
-    {
-        $this->chatInput = $prompt;
-        $this->sendChatMessage();
     }
 
     public function removeChatImage(int $index): void
@@ -283,15 +257,9 @@ class StudyPlans extends Page implements HasTable
         ]);
         $images = app(ChatImages::class)->encode($this->chatImages);
         try {
-            $updatedPlan = app(StudyPlanService::class)->sendMessage($plan, $user, $message, $images);
+            app(StudyPlanService::class)->sendMessage($plan, $user, $message, $images);
             $this->chatInput = '';
             $this->chatImages = [];
-            $lastMsg = $updatedPlan->messages->last();
-            if ($lastMsg && ! empty($lastMsg->meta['document_updated'])) {
-                $this->sidebarTab = 'docs';
-            } elseif ($lastMsg && ! empty($lastMsg->meta['plan_updated'])) {
-                $this->sidebarTab = 'plan';
-            }
         } catch (\Throwable $e) {
             Notification::make()
                 ->title('Error al procesar el mensaje')

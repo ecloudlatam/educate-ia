@@ -308,17 +308,20 @@ class StudyPlanFlowTest extends TestCase
         $component = Livewire::test(StudyPlans::class)
             ->callAction('create_plan', [
                 'material_id' => $materialId,
-                'methodology' => 'erca',
                 'title' => 'Plan Biología Unidad 1',
-            ]);
+            ])
+            ->assertSee('Diseño metodológico ERCA')
+            ->assertDontSee('Aprobar y generar Plan en Word');
 
         $plan = StudyPlan::firstOrFail();
+        $this->assertSame('erca', $plan->methodology);
         $this->assertEquals('awaiting_scope', $plan->stage);
         $this->assertEquals(1, $plan->messages()->count());
 
         $component
             ->set('chatInput', 'Trabaja de la página 1 a la 5')
-            ->call('sendChatMessage');
+            ->call('sendChatMessage')
+            ->assertDontSee('Aprobar resumen y generar plan ERCA');
 
         $plan->refresh();
         $this->assertEquals('awaiting_summary_approval', $plan->stage);
@@ -326,7 +329,10 @@ class StudyPlanFlowTest extends TestCase
 
         $component
             ->set('chatInput', 'Sí, me parece bien, genera el plan ERCA')
-            ->call('sendChatMessage');
+            ->call('sendChatMessage')
+            ->assertSee('Plan ERCA · La Célula')
+            ->assertDontSee('Aprobar y generar Plan en Word')
+            ->assertDontSee('Cambiar de unidad');
 
         $plan->refresh();
         $this->assertEquals('plan_generated', $plan->stage);
@@ -334,8 +340,10 @@ class StudyPlanFlowTest extends TestCase
         $this->assertCount(4, $plan->plan_json['phases']);
 
         $component
-            ->set('chatInput', 'Genera un examen PDF para los estudiantes')
-            ->call('sendChatMessage');
+            ->set('chatInput', 'Sí, confirmo el plan')
+            ->call('sendChatMessage')
+            ->assertSee('Descargar Word (.docx)')
+            ->assertDontSee('Aprobar y generar Plan en Word');
 
         $docMessage = $plan->messages()->reorder('id', 'desc')->firstOrFail();
         $this->assertTrue((bool) ($docMessage->meta['document_updated'] ?? false));

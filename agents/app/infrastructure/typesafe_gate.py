@@ -73,10 +73,10 @@ async def evaluate_turn_gate(
             ),
             criteria={
                 "select_scope": "El docente indica páginas específicas o elige una unidad/sección del libro para planificar.",
-                "approve_summary": "El docente aprueba explícitamente el resumen previo para generar el plan ERCA.",
+                "approve_summary": "Solo cuando `has_current_plan` es falso: el docente aprueba explícitamente el resumen previo para generar el plan ERCA.",
                 "revise_summary": "El docente refuta o pide modificar el resumen (NO cuando solo hace una pregunta aclaratoria).",
                 "revise_plan": "El docente pide modificar, reemplazar o ajustar una fase, actividad o ejemplo del plan ERCA existente.",
-                "generate_document": "El docente pide generar o exportar el documento Word (.docx) del plan ERCA, taller, guía o prueba.",
+                "generate_document": "Cuando `has_current_plan` es verdadero y el docente confirma o aprueba el plan ERCA (ej. 'sí', 'confirmo', 'de acuerdo', 'aprobado', 'adelante') para generar el Word (.docx), o cuando pide explícitamente generar un Word (.docx) del plan ERCA, taller, guía o prueba.",
                 "question": "El docente hace una pregunta o pide explicación/aclaración sin ordenar cambios ni exportaciones todavía.",
             },
         ),

@@ -12,7 +12,7 @@ final class StudyRetrieval
     public static function route(string $question): string
     {
         $q = self::normalize($question);
-        if (preg_match('/\b(plan|planifica\w*|erca|genera\w*|apruebo|word|documento|actividad\w*|evaluacion|refuta\w*)\b/u', $q)) {
+        if (preg_match('/\b(plan|planifica\w*|erca|genera\w*|apruebo|aprob\w*|confirm\w*|acuerdo|word|documento|actividad\w*|evaluacion|refuta\w*)\b/u', $q)) {
             return 'planning';
         }
         if (! preg_match('/\b(libro|capitulos?|unidades|unidad|paginas?|secciones?)\b/u', $q)

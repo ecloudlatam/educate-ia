@@ -93,19 +93,6 @@
             opacity: 0.8;
             margin-bottom: 0.25rem;
         }
-        .sp-quick-bar {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            padding: 0.6rem 1rem;
-            border-top: 1px solid #e2e8f0;
-            background: #f8fafc;
-            flex-shrink: 0;
-        }
-        .dark .sp-quick-bar {
-            border-color: #334155;
-            background: #0b1220;
-        }
         .sp-btn-approve {
             background: #059669;
             color: #ffffff;
@@ -132,52 +119,22 @@
         .sp-btn-refute:hover {
             background: #fde68a;
         }
-        .sp-btn-neutral {
-            background: #e2e8f0;
-            color: #1e293b;
-            border: 1px solid #cbd5e1;
-            border-radius: 0.5rem;
-            padding: 0.4rem 0.75rem;
-            font-size: 0.75rem;
-            font-weight: 600;
-            cursor: pointer;
-        }
-        .sp-btn-neutral:hover {
-            background: #cbd5e1;
-        }
-        .dark .sp-btn-neutral {
-            background: #1e293b;
-            color: #e2e8f0;
-            border-color: #475569;
-        }
-        .sp-unit-btn {
+        .sp-index-item {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 0.5rem;
-            width: 100%;
-            text-align: left;
-            padding: 0.55rem 0.75rem;
+            padding: 0.45rem 0.65rem;
             border-radius: 0.5rem;
             border: 1px solid #e2e8f0;
             background: #ffffff;
-            font-size: 0.78rem;
-            color: #1e293b;
-            cursor: pointer;
-            transition: border-color 0.15s, background 0.15s;
+            font-size: 0.76rem;
+            color: #334155;
         }
-        .sp-unit-btn:hover {
-            border-color: #0d9488;
-            background: #f0fdfa;
-        }
-        .dark .sp-unit-btn {
+        .dark .sp-index-item {
             background: #1e293b;
             border-color: #334155;
-            color: #e2e8f0;
-        }
-        .dark .sp-unit-btn:hover {
-            border-color: #14b8a6;
-            background: #134e4a;
+            color: #cbd5e1;
         }
         .sp-chat-form {
             display: flex;
@@ -267,60 +224,28 @@
             </x-slot>
 
             <div class="sp-modal-grid">
-                {{-- COLUMNA IZQUIERDA: Índice del libro + Pestañas Plan ERCA / JSON --}}
+                {{-- COLUMNA IZQUIERDA: Diseño ERCA fijo por defecto --}}
                 <div class="sp-panel sp-panel-sidebar">
                     <div class="sp-panel-header">
-                        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
-                            <button
-                                type="button"
-                                wire:click="$set('sidebarTab', 'index')"
-                                class="sp-btn-neutral"
-                                style="{{ $sidebarTab === 'index' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
-                            >
-                                Índice ({{ count($sections) }})
-                            </button>
-                            @if ($planJson)
-                                <button
-                                    type="button"
-                                    wire:click="$set('sidebarTab', 'plan')"
-                                    class="sp-btn-neutral"
-                                    style="{{ $sidebarTab === 'plan' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
-                                >
-                                    Plan ERCA v{{ $plan->version }}
-                                </button>
-                                <button
-                                    type="button"
-                                    wire:click="$set('sidebarTab', 'json')"
-                                    class="sp-btn-neutral"
-                                    style="{{ $sidebarTab === 'json' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
-                                >
-                                    JSON
-                                </button>
-                            @endif
-                            @if ($generatedDocs->isNotEmpty())
-                                <button
-                                    type="button"
-                                    wire:click="$set('sidebarTab', 'docs')"
-                                    class="sp-btn-neutral"
-                                    style="{{ $sidebarTab === 'docs' ? 'background:#0d9488;color:#ffffff;border-color:#0d9488;' : '' }}"
-                                >
-                                    Documentos ({{ $generatedDocs->count() }})
-                                </button>
-                            @endif
-                        </div>
+                        <span><strong>Diseño metodológico ERCA</strong>{{ $plan->version > 0 ? ' · v' . $plan->version : '' }}</span>
+                        @if ($plan->page_start)
+                            <span>Págs. {{ $plan->page_start }}–{{ $plan->page_end ?? $plan->page_start }}</span>
+                        @else
+                            <span>4 fases</span>
+                        @endif
                     </div>
 
                     <div class="sp-scroll-area">
-                        @if ($generatedDocs->isNotEmpty() && $sidebarTab === 'docs')
+                        @if ($generatedDocs->isNotEmpty())
                             @foreach ($generatedDocs as $docMsg)
                                 @php
                                     $doc = $docMsg->meta['document'];
                                     $docKind = (string) ($doc['document_kind'] ?? 'study_plan_doc');
                                     $hasAnswers = in_array($docKind, ['exam', 'worksheet'], true);
                                 @endphp
-                                <div class="sp-phase-card">
-                                    <div style="font-weight:700;font-size:0.84rem;">{{ $doc['title'] ?? 'Documento Word generado' }}</div>
-                                    <div style="margin-top:0.2rem;opacity:0.75;font-size:0.73rem;">
+                                <div class="sp-phase-card" style="border-color:#99f6e4;background:#f0fdfa;">
+                                    <div style="font-weight:700;font-size:0.84rem;color:#115e59;">{{ $doc['title'] ?? 'Documento Word generado' }}</div>
+                                    <div style="margin-top:0.2rem;color:#0f766e;font-size:0.73rem;">
                                         {{ \App\Services\StudyPlanDocumentExporter::KIND_LABELS[$docKind] ?? 'Documento Word' }}
                                         @if (! empty($doc['table_rows'])) · Cuadrícula {{ count($doc['table_rows']) }} filas @endif
                                         @if (! empty($doc['sections'])) · {{ count($doc['sections']) }} secciones @endif
@@ -333,9 +258,9 @@
                                     </div>
                                 </div>
                             @endforeach
-                        @elseif ($planJson && $sidebarTab === 'json')
-                            <pre style="margin:0;overflow:auto;border-radius:0.5rem;background:#0f172a;color:#e2e8f0;padding:0.85rem;font-size:0.75rem;line-height:1.5;">{{ json_encode($planJson, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre>
-                        @elseif ($planJson && $sidebarTab === 'plan')
+                        @endif
+
+                        @if ($planJson)
                             <div class="sp-phase-card">
                                 <div style="font-weight:700;font-size:0.85rem;">{{ $planJson['title'] ?? $plan->title }}</div>
                                 <div style="margin-top:0.25rem;opacity:0.8;">
@@ -396,25 +321,23 @@
                                 </div>
                             @endif
 
+                            <div class="sp-phase-card">
+                                <div style="font-weight:700;color:#0f766e;font-size:0.84rem;margin-bottom:0.35rem;">Estructura ERCA lista</div>
+                                <p style="margin:0;line-height:1.45;opacity:0.85;">
+                                    Escribe en el chat la unidad o rango de páginas del libro para completar las 4 fases (<strong>Experiencia</strong>, <strong>Reflexión</strong>, <strong>Conceptualización</strong> y <strong>Aplicación</strong>). Una vez que confirmes la propuesta en el chat, se generará el documento Word (.docx) automáticamente.
+                                </p>
+                            </div>
+
                             @if ($sections !== [])
-                                <div style="font-size:0.75rem;font-weight:600;opacity:0.75;">
-                                    Haz clic en una unidad para trabajarla en el chat:
+                                <div style="font-size:0.75rem;font-weight:600;opacity:0.75;margin-top:0.25rem;">
+                                    Índice de referencia del libro ({{ count($sections) }}):
                                 </div>
                                 @foreach ($sections as $sec)
-                                    <button
-                                        type="button"
-                                        wire:click="useQuickPrompt('Quiero trabajar la sección {{ addslashes($sec['title']) }} (páginas {{ $sec['page_start'] }} a {{ $sec['page_end'] }})')"
-                                        wire:loading.attr="disabled"
-                                        class="sp-unit-btn"
-                                    >
+                                    <div class="sp-index-item">
                                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;">{{ $sec['title'] }}</span>
                                         <span style="flex-shrink:0;font-size:0.72rem;opacity:0.7;">págs. {{ $sec['page_start'] }}–{{ $sec['page_end'] }}</span>
-                                    </button>
+                                    </div>
                                 @endforeach
-                            @else
-                                <p style="font-size:0.8rem;opacity:0.75;">
-                                    Este libro no tiene unidades detectadas automáticamente. Escribe en el chat un rango de páginas (por ejemplo, «de la página 1 a la 10»).
-                                </p>
                             @endif
                         @endif
                     </div>
@@ -460,70 +383,12 @@
                             </div>
                         @endforeach
 
-                        <div wire:loading wire:target="sendChatMessage,useQuickPrompt" class="sp-bubble-row is-assistant">
+                        <div wire:loading wire:target="sendChatMessage" class="sp-bubble-row is-assistant">
                             <div class="sp-bubble is-assistant" style="font-size:0.78rem;opacity:0.8;">
                                 Procesando con el agente de planificación…
                             </div>
                         </div>
                     </div>
-
-                    {{-- Acciones rápidas según la etapa --}}
-                    @if ($plan->stage === 'awaiting_summary_approval' || $plan->stage === 'plan_generated')
-                        <div class="sp-quick-bar">
-                            @if ($plan->stage === 'awaiting_summary_approval')
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('Sí, me parece bien el resumen. Genera la planificación con metodología ERCA.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-approve"
-                                >
-                                    Aprobar resumen y generar plan ERCA
-                                </button>
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('No me parece del todo, quiero ajustar el enfoque del resumen.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-refute"
-                                >
-                                    Refutar resumen
-                                </button>
-                            @elseif ($plan->stage === 'plan_generated')
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('Estoy de acuerdo con el ERCA. Genera el documento en Word con tabla del plan de estudio.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-approve"
-                                >
-                                    Aprobar y generar Plan en Word (.docx)
-                                </button>
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('Genera un taller o prueba en Word (.docx) para los estudiantes basado en esta planificación.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-approve"
-                                    style="background:#0f766e;"
-                                >
-                                    Generar taller / prueba (Word)
-                                </button>
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('Ajusta la fase de Experiencia para que sea una actividad grupal práctica de 15 minutos.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-neutral"
-                                >
-                                    Ajustar fase Experiencia
-                                </button>
-                                <button
-                                    type="button"
-                                    wire:click="useQuickPrompt('Quiero trabajar otra unidad o rango de páginas del libro.')"
-                                    wire:loading.attr="disabled"
-                                    class="sp-btn-neutral"
-                                >
-                                    Cambiar de unidad
-                                </button>
-                            @endif
-                        </div>
-                    @endif
 
                     @if ($plan->command_id)
                         <div wire:poll.3s role="status">Preparando respuesta… Puedes cerrar y volver al chat.</div>
@@ -557,7 +422,7 @@
                         <input
                             type="text"
                             wire:model="chatInput"
-                            placeholder="{{ $plan->stage === 'awaiting_scope' ? 'Ej. Planifica de la página 10 a la 25 o elige una unidad a la izquierda…' : 'Escribe tu respuesta, aprobación o refutación…' }}"
+                            placeholder="{{ $plan->stage === 'awaiting_scope' ? 'Indica la unidad o rango de páginas que deseas planificar…' : 'Escribe para ajustar el plan ERCA o confirma para generar el Word…' }}"
                             class="sp-chat-input"
                         />
                         <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="sendChatMessage,chatImages">

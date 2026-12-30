@@ -32,6 +32,67 @@ from app.infrastructure import typesafe_gate
 from app.infrastructure.visual_search import study_message
 
 
+_CONFIRMATION_PATTERN = re.compile(
+    r"\b(?:"
+    r"s[ií]|confirmo|confirmado|confirmar|apruebo|aprobado|aprobar|"
+    r"de acuerdo|estoy de acuerdo|me parece bien|me parece perfecto|"
+    r"est[aá] bien|est[aá] muy bien|todo bien|perfecto|excelente|"
+    r"adelante|dale|procede|listo|ok|okay|hazlo|gen[eé]ralo"
+    r")\b"
+)
+
+_CONFIRMATION_BLOCKERS = (
+    "no",
+    "pero",
+    "aunque",
+    "todavía",
+    "todavia",
+    "aún",
+    "aun",
+    "espera",
+    "hmm",
+    "duda",
+    "seguro",
+    "antes",
+    "primero",
+    "mejor",
+    "otra",
+    "otro",
+    "otras",
+    "otros",
+    "página",
+    "pagina",
+    "páginas",
+    "paginas",
+    "unidad",
+    "capítulo",
+    "capitulo",
+    "taller",
+    "prueba",
+    "examen",
+    "evaluación",
+    "evaluacion",
+    "cuestionario",
+    "guía",
+    "guia",
+)
+
+
+def _is_natural_plan_confirmation(user_message: str, revision_verbs: tuple[str, ...]) -> bool:
+    raw = user_message.strip().lower()
+    if not raw or len(raw) > 120 or "?" in raw or "¿" in raw:
+        return False
+    if any(verb in raw for verb in revision_verbs):
+        return False
+    cleaned = " ".join(re.sub(r"[^\w\sáéíóúüñ]", " ", raw).split())
+    if not cleaned:
+        return False
+    tokens = set(cleaned.split())
+    if any(blocker in tokens for blocker in _CONFIRMATION_BLOCKERS):
+        return False
+    return bool(_CONFIRMATION_PATTERN.search(cleaned))
+
+
 def _format_sections_catalog(sections: list[dict[str, Any]]) -> str:
     if not sections:
         return "Sin índice de unidades detectado (el docente puede indicar rango de páginas)."
@@ -279,6 +340,15 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
     )
     if is_short_question and intent in {"revise_summary", "revise_plan"}:
         intent = "question"
+
+    has_current_plan = bool(state.get("current_plan"))
+    if has_current_plan and (
+        _is_natural_plan_confirmation(user_message, revision_verbs)
+        or (intent == "approve_summary" and not is_short_question and not any(v in lower_msg for v in revision_verbs))
+    ):
+        intent = "generate_document"
+        if not doc_kind:
+            doc_kind = "study_plan_doc"
 
     # Guard against invalid transitions
     if intent == "approve_summary" and not state.get("scope_summary"):
@@ -581,8 +651,8 @@ def _format_erca_plan_for_chat(plan_dict: dict[str, Any], closing_note: str = ""
         sections.append(closing_note.strip())
     else:
         sections.append(
-            "¿Estás de acuerdo con esta propuesta ERCA para generar el documento Word (.docx) con tabla, "
-            "o deseas ajustar o pulir alguna fase primero?"
+            "¿Confirmas esta propuesta ERCA para generar de inmediato el documento Word (.docx), "
+            "o deseas ajustar alguna fase en el chat?"
         )
 
     return "\n\n".join(sections)
