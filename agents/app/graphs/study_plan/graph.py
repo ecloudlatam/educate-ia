@@ -14,6 +14,7 @@ from app.domain.study_plan import StudyPlanGraphState
 from app.infrastructure.checkpointer import get_checkpointer, register_checkpointer_listener
 from app.graphs.study_plan.nodes import (
     answer_conversation,
+    reviewed_answer,
     classify_turn,
     generate_book_overview,
     generate_document,
@@ -38,6 +39,8 @@ def build_study_plan_graph(checkpointer: Any | None = None):
     builder.add_node("generate_erca_plan", generate_erca_plan)
     builder.add_node("revise_erca_plan", revise_erca_plan)
     builder.add_node("generate_document", generate_document)
+    builder.add_node("reviewed_answer", reviewed_answer)
+    builder.add_edge("reviewed_answer", END)
     builder.add_node("answer_conversation", answer_conversation)
 
     builder.add_conditional_edges(
@@ -47,6 +50,8 @@ def build_study_plan_graph(checkpointer: Any | None = None):
             "generate_book_overview": "generate_book_overview",
             "summarize_slice": "summarize_slice",
             "classify_turn": "classify_turn",
+            "reviewed_answer": "reviewed_answer",
+            "answer_conversation": "answer_conversation",
         },
     )
     builder.add_edge("classify_turn", "safety_confidence_gate")

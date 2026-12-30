@@ -7,6 +7,7 @@ use App\Documents\Application\Ports\IndexQueries;
 use App\Study\Application\Ports\PlanningAgent;
 use App\Study\Application\Ports\PlanStore;
 use App\Study\Domain\PlanRevision;
+use App\Study\Domain\StudyRetrieval;
 
 final readonly class PlanConversation
 {
@@ -65,9 +66,12 @@ final readonly class PlanConversation
         return $id;
     }
 
-    public function sendMessage(object $plan, object $user, string $userMessage): void
+    public function sendMessage(object $plan, object $user, string $userMessage, array $images = []): void
     {
         $cleanMessage = trim($userMessage);
+        if ($images && $cleanMessage === '') {
+            $cleanMessage = 'Explica las imágenes y busca las páginas relacionadas en este libro.';
+        }
         if ($cleanMessage === '') {
             throw new \RuntimeException('Escribe un mensaje para continuar la conversación.');
         }
@@ -78,13 +82,30 @@ final readonly class PlanConversation
             throw new \RuntimeException('El libro asociado a este plan ya no está disponible.');
         }
 
-        $this->ensureIndexed((int) $plan->material_id, $source);
-
         $history = $this->store->history($plan->id);
-        $sections = $this->store->loadSections((int) $plan->material_id);
+        $route = $images ? 'planning' : StudyRetrieval::route($cleanMessage);
         $pageCount = max(1, (int) ($source->page_count ?? 1));
-        $sliceExcerpt = $this->resolveCurrentSliceText($plan);
-        $availableImages = $this->store->loadAvailableImages($plan);
+        $sections = $availableImages = [];
+        $sliceExcerpt = '';
+        $partial = false;
+        if ($route !== 'history') {
+            $this->ensureIndexed((int) $plan->material_id, $source);
+            $sections = $this->store->loadSections((int) $plan->material_id);
+            if ($route === 'planning') {
+                $sliceExcerpt = $this->resolveCurrentSliceText($plan);
+                $availableImages = $this->store->loadAvailableImages($plan);
+            } else {
+                [$sliceExcerpt,$partial] = (new RetrieveStudyEvidence($this->store))->execute($plan->material_id, $cleanMessage, $sections, $route);
+                if ($sliceExcerpt === '' && ! array_filter(StudyRetrieval::targets($cleanMessage, $sections, $route))) {
+                    if (! empty($plan->command_id)) {
+                        throw new \RuntimeException('Hay una respuesta pendiente.');
+                    }
+                    $this->store->commitTurn($plan, $cleanMessage, [], 'No encontré evidencia suficiente en el libro. Indica el número de capítulo, una página o palabras del texto.', ['retrieval' => $route, 'evidence' => 'missing']);
+
+                    return;
+                }
+            }
+        }
 
         $basePayload = [
             'material_id' => (int) $plan->material_id,
@@ -103,10 +124,16 @@ final readonly class PlanConversation
             'available_images' => $availableImages,
             'history' => $history,
             'user_message' => $cleanMessage,
+            'retrieval' => $route,
+            'partial_evidence' => $partial,
             'resolved_scope' => false,
             'thread_id' => (string) $plan->thread_id,
         ];
 
+        if ($images) {
+            $basePayload['chat_images'] = $images;
+            $basePayload['passages'] = $this->store->passages($plan->material_id);
+        }
         if ($this->dispatch->enabled()) {
             $this->dispatch->queueTurn($plan, $user, $basePayload);
 
@@ -118,7 +145,42 @@ final readonly class PlanConversation
     public function applyTurn(object $plan, object $user, array $basePayload, array $response, int $previousTokens = 0): ?array
     {
         $cleanMessage = $basePayload['user_message'];
+        if (! empty($basePayload['chat_images'])) {
+            $cleanMessage .= ' · '.count($basePayload['chat_images']).' imagen(es) adjunta(s)';
+        }
         $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, (int) $plan->material_id, $plan->group_id);
+        if (($basePayload['retrieval'] ?? 'planning') !== 'planning') {
+            $tokens = $previousTokens + (int) ($response['total_tokens'] ?? 0);
+            $reviewed = in_array($basePayload['retrieval'], ['single', 'multi'], true);
+            $passed = ($response['review_passed'] ?? false) === true;
+            $retry = ($basePayload['review_retry'] ?? false);
+            $reply = trim($response['assistant_message'] ?? '');
+            if ($reviewed && ! $passed) {
+                if (! $retry) {
+                    $keywords = mb_substr(trim((string) ($response['retry_keywords'] ?? '')), 0, 200);
+                    [$excerpt,$partial] = (new RetrieveStudyEvidence($this->store))->execute(
+                        $plan->material_id, $cleanMessage, $basePayload['sections'], $basePayload['retrieval'], $keywords
+                    );
+                    if ($excerpt !== '') {
+                        $next = [...$basePayload, 'slice_excerpt' => $excerpt, 'partial_evidence' => $partial, 'review_retry' => true];
+                        if ($this->dispatch->enabled()) {
+                            return [$next, $tokens];
+                        }
+
+                        return $this->applyTurn($plan, $user, $next, $this->agent->turn($next), $tokens);
+                    }
+                }
+                $reply = 'No encontré evidencia suficiente en el libro. Indica el capítulo o una página para precisar la búsqueda.';
+            } elseif ($reply === '') {
+                throw new \RuntimeException('Sin respuesta del agente.');
+            } elseif ($basePayload['partial_evidence'] ?? false) {
+                $reply = "No pude verificar todos los apartados solicitados.\n\n".$reply;
+            }
+            $this->store->commitTurn($plan, $cleanMessage, ['total_tokens' => $plan->total_tokens + $tokens], $reply,
+                ['retrieval' => $basePayload['retrieval'], 'stage' => $plan->stage, 'review_retry' => $retry, 'review_passed' => $reviewed ? $passed : null]);
+
+            return null;
+        }
         $turnTokens = $previousTokens + (int) ($response['total_tokens'] ?? 0);
         $resolvedPageStart = $basePayload['page_start'];
         $resolvedPageEnd = $basePayload['page_end'];
@@ -157,6 +219,7 @@ final readonly class PlanConversation
                 'slice_excerpt' => $sliceText,
                 'resolved_scope' => true,
             ];
+            unset($secondPayload['passages']);
 
             if ($this->dispatch->enabled()) {
                 return [$secondPayload, $turnTokens];

@@ -17,6 +17,24 @@ final readonly class EloquentPlanStore implements PlanStore
         return DB::table('materials')->where('institution_id', $institution)->where('id', $id)->first();
     }
 
+    public function chunksBetween(int $materialId, int $start, int $end): iterable
+    {
+        return DB::table('book_chunks')->where('material_id', $materialId)
+            ->whereBetween('page_number', [$start, $end])->orderBy('position')
+            ->select('page_number', 'content')->cursor();
+    }
+
+    public function passages(int $materialId): array
+    {
+        $chunks = DB::table('book_chunks')->where('material_id', $materialId)->orderBy('position');
+        $stride = max(1, (int) ceil($chunks->count() / 512));
+
+        return $chunks->select('page_number', 'content')->cursor()
+            ->filter(fn ($row, $i) => $i % $stride === 0 && trim($row->content) !== '')
+            ->take(512)->map(fn ($row) => ['page' => (int) $row->page_number, 'text' => mb_substr(trim($row->content), 0, 1200)])
+            ->values()->all();
+    }
+
     public function sample(int $materialId): string
     {
         return DB::table('book_chunks')->where('material_id', $materialId)->orderBy('position')->limit(5)->pluck('content')->implode("\n");

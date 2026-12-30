@@ -6,6 +6,10 @@ interface PlanStore
 {
     public function source(int $institution, int $id): ?object;
 
+    public function chunksBetween(int $materialId, int $start, int $end): iterable;
+
+    public function passages(int $materialId): array;
+
     public function sample(int $materialId): string;
 
     public function hasChunks(int $materialId): bool;

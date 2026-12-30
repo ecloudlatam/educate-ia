@@ -7,9 +7,13 @@ use App\Models\Institution;
 use App\Models\StudyPlan;
 use App\Models\User;
 use App\Services\ModulePermissions;
+use App\Services\StudyPlanService;
+use App\Study\Application\PlanConversation;
 use App\Study\Infrastructure\RelayStudyMessages;
 use App\Study\Infrastructure\StudyStreams;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
@@ -50,6 +54,102 @@ class StudyPlanFlowTest extends TestCase
         ]);
 
         return [$rep, $materialId];
+    }
+
+    public function test_adaptive_chat_reads_only_requested_chapters_and_preserves_plan(): void
+    {
+        [$rep,$id] = $this->studyFixture();
+        config(['exam.question_bus_url' => '', 'exam.internal_token' => 'test', 'exam.agents_url' => 'http://agents.test']);
+        $this->actingAs($rep);
+        foreach ([1, 2, 3] as $n) {
+            DB::table('book_sections')->insert(['material_id' => $id, 'position' => $n, 'level' => 1, 'page_start' => $n, 'page_end' => $n, 'title' => "Capítulo $n"]);
+            DB::table('book_chunks')->insert(['material_id' => $id, 'position' => $n, 'page_number' => $n, 'content' => "Fotosíntesis tema $n"]);
+        }
+        $plan = StudyPlan::create(['institution_id' => $rep->institution_id, 'user_id' => $rep->id, 'material_id' => $id, 'title' => 'Plan', 'methodology' => 'erca', 'thread_id' => 'test', 'stage' => 'plan_generated', 'version' => 2, 'page_start' => 3, 'page_end' => 3]);
+        $calls = [];
+        Http::fake(function ($request) use (&$calls) {
+            $calls[] = $request->data();
+
+            return Http::response(['assistant_message' => 'Respuesta', 'review_passed' => true, 'plan_updated' => true, 'plan_json' => ['title' => 'Cambio'], 'stage' => 'awaiting_scope']);
+        });
+        $service = app(StudyPlanService::class);
+        $plan = $service->sendMessage($plan->refresh(), $rep, '¿Qué explica el capítulo dos sobre la fotosíntesis?');
+        $this->assertSame('single', $calls[0]['retrieval']);
+        $this->assertStringContainsString('tema 2', $calls[0]['slice_excerpt']);
+        $this->assertStringNotContainsString('tema 3', $calls[0]['slice_excerpt']);
+        $plan = $service->sendMessage($plan, $rep, 'Compara la fotosíntesis entre los capítulos 1 y 2');
+        $this->assertSame('multi', $calls[1]['retrieval']);
+        foreach ([1, 2] as $n) {
+            $this->assertStringContainsString("tema $n", $calls[1]['slice_excerpt']);
+        }
+        $plan = $service->sendMessage($plan, $rep, 'Hazlo más corto');
+        $this->assertSame('history', $calls[2]['retrieval']);
+        $this->assertSame('', $calls[2]['slice_excerpt']);
+        $this->assertSame([], $calls[2]['sections']);
+        $plan = $service->sendMessage($plan, $rep, 'Resume el capítulo 99');
+        $this->assertStringContainsString('No encontré evidencia', $plan->messages->last()->content);
+        $this->assertCount(3, $calls);
+        $this->assertSame(2, $plan->version);
+        $this->assertSame(3, $plan->page_start);
+        $this->assertSame('plan_generated', $plan->stage);
+    }
+
+    public function test_review_retries_once_preserving_original_scope_and_hides_failed_draft(): void
+    {
+        [$rep,$id] = $this->studyFixture();
+        config(['exam.question_bus_url' => '', 'exam.internal_token' => 'test', 'exam.agents_url' => 'http://agents.test']);
+        $this->actingAs($rep);
+        foreach ([1, 2] as $n) {
+            DB::table('book_chunks')->insert(['material_id' => $id, 'position' => $n, 'page_number' => $n, 'content' => "Mitocondria $n"]);
+        }
+        $plan = StudyPlan::create(['institution_id' => $rep->institution_id, 'user_id' => $rep->id, 'material_id' => $id, 'title' => 'Plan', 'methodology' => 'erca', 'thread_id' => 'test', 'stage' => 'awaiting_scope'])->refresh();
+        $calls = [];
+        Http::fake(function ($request) use (&$calls) {
+            $calls[] = $request->data();
+
+            return Http::response(['review_passed' => false, 'assistant_message' => 'Inventado', 'retry_keywords' => 'mitocondria página 2', 'total_tokens' => 12]);
+        });
+        $plan = app(StudyPlanService::class)->sendMessage($plan, $rep, '¿Qué orgánulo describe la página 1?');
+        $this->assertCount(2, $calls);
+        $this->assertSame($calls[0]['user_message'], $calls[1]['user_message']);
+        $this->assertStringContainsString('Mitocondria 1', $calls[1]['slice_excerpt']);
+        $this->assertStringNotContainsString('Mitocondria 2', $calls[1]['slice_excerpt']);
+        $this->assertSame(24, $plan->total_tokens);
+        $this->assertCount(2, $plan->messages);
+        $this->assertStringContainsString('No encontré evidencia', $plan->messages->last()->content);
+    }
+
+    public function test_chat_accepts_multiple_images_without_text_and_rejects_invalid_files(): void
+    {
+        [$rep,$materialId] = $this->studyFixture();
+        config(['exam.question_bus_url' => 'redis://localhost']);
+        Http::fake();
+        $this->actingAs($rep);
+        $this->get('/representante/planes-estudio')->assertOk();
+        $component = Livewire::test(StudyPlans::class)->callAction('create_plan', ['material_id' => $materialId, 'methodology' => 'erca', 'title' => 'Plan']);
+        $plan = StudyPlan::sole();
+        $plan->update(['command_id' => null, 'agent_status' => null, 'stage' => 'awaiting_scope', 'command_context' => null]);
+        $component->set('chatImages', [UploadedFile::fake()->create('bad.txt', 1, 'text/plain')])->call('sendChatMessage')->assertHasErrors(['chatImages.0']);
+        $component->set('chatImages', [UploadedFile::fake()->image('a.png'), UploadedFile::fake()->image('b.jpg')])->call('sendChatMessage')->assertHasNoErrors();
+        $payload = Crypt::decrypt($plan->fresh()->command_context)['payload'];
+        $this->assertCount(2, $payload['chat_images']);
+        $this->assertNotEmpty($payload['passages']);
+        $this->assertNotEmpty($payload['user_message']);
+        Http::assertNothingSent();
+
+        $next = app(PlanConversation::class)->applyTurn(
+            (object) $plan->fresh()->attributesToArray(),
+            (object) $rep->only(['id', 'institution_id']),
+            $payload,
+            ['action' => 'fetch_scope', 'page_start' => 1, 'page_end' => 2, 'section_ids' => [], 'total_tokens' => 10],
+        );
+        $this->assertNotNull($next);
+        $this->assertArrayNotHasKey('passages', $next[0]);
+        $this->assertTrue($next[0]['resolved_scope']);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('tamaño máximo');
+        (new StudyStreams)->publish('00000000-0000-4000-8000-000000000001', ['blob' => str_repeat('a', 4200000)], time() + 60);
     }
 
     public function test_study_bus_handles_overview_and_two_step_scope(): void

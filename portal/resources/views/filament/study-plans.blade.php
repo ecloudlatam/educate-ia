@@ -533,6 +533,26 @@
                     @if ($plan->agent_status === 'failed')
                         <div role="alert">No se pudo procesar el mensaje. Vuelve a enviarlo.</div>
                     @endif
+                    <div style="padding:.5rem .75rem;display:flex;flex-wrap:wrap;gap:.6rem;align-items:center">
+                        <label class="text-sm font-medium cursor-pointer text-primary-600">
+                            + Adjuntar imágenes
+                            <input type="file" multiple accept="image/jpeg,image/png,image/webp" class="sr-only" wire:model="chatImages">
+                        </label>
+                        <small>Hasta 4 · 2 MB por imagen · JPG, PNG o WebP</small>
+                        <span wire:loading wire:target="chatImages">Subiendo…</span>
+                        @foreach ($chatImages as $i => $photo)
+                            @if ($photo instanceof \Livewire\Features\SupportFileUploads\TemporaryUploadedFile)
+                                <button type="button" wire:click="removeChatImage({{ $i }})" aria-label="Quitar imagen {{ $i+1 }}">
+                                    @if ($photo->isPreviewable() && in_array($photo->getMimeType(), ['image/jpeg','image/png','image/webp'], true))
+                                        <img src="{{ $photo->temporaryUrl() }}" alt="" style="height:48px;width:48px;object-fit:cover;border-radius:6px">
+                                    @endif
+                                    Quitar ×
+                                </button>
+                            @endif
+                        @endforeach
+                        @error('chatImages') <span role="alert">{{ $message }}</span> @enderror
+                        @error('chatImages.*') <span role="alert">{{ $message }}</span> @enderror
+                    </div>
                     <form wire:submit.prevent="sendChatMessage" class="sp-chat-form">
                         <input
                             type="text"
@@ -540,7 +560,7 @@
                             placeholder="{{ $plan->stage === 'awaiting_scope' ? 'Ej. Planifica de la página 10 a la 25 o elige una unidad a la izquierda…' : 'Escribe tu respuesta, aprobación o refutación…' }}"
                             class="sp-chat-input"
                         />
-                        <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="sendChatMessage">
+                        <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="sendChatMessage,chatImages">
                             Enviar
                         </x-filament::button>
                     </form>

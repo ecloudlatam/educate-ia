@@ -12,6 +12,8 @@ abstract class AgentStreams
 
     private const GROUP = 'portal';
 
+    private const MAX_PAYLOAD_BYTES = 4194304;
+
     private Client $redis;
 
     private string $consumer;
@@ -24,7 +26,12 @@ abstract class AgentStreams
 
     public function publish(string $id, array $payload, int $expires): void
     {
-        $this->redis->executeRaw(['XADD', static::COMMANDS, '*', 'id', $id, 'expires', (string) $expires, 'payload', json_encode($payload, JSON_THROW_ON_ERROR)], $error);
+        $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
+        if (strlen($encoded) > self::MAX_PAYLOAD_BYTES) {
+            throw new \RuntimeException('La orden supera el tamaño máximo permitido para el bus.');
+        }
+
+        $this->redis->executeRaw(['XADD', static::COMMANDS, '*', 'id', $id, 'expires', (string) $expires, 'payload', $encoded], $error);
         if ($error) {
             throw new \RuntimeException('Redis rechazó la orden.');
         }

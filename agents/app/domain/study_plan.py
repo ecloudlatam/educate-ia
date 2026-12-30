@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import base64
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 METHODOLOGY_LABELS: dict[str, str] = {
     "erca": "ERCA (Experiencia, Reflexión, Conceptualización, Aplicación)",
@@ -242,7 +243,28 @@ class StudyPlanOverviewRequest(BaseModel):
     model_name: str | None = None
 
 
+class Passage(BaseModel):
+    page: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=1500)
+
+
 class StudyPlanTurnRequest(BaseModel):
+    retrieval: Literal["planning", "single", "multi", "history"] = "planning"
+    chat_images: list[str] = Field(default_factory=list, max_length=4, repr=False)
+    passages: list[Passage] = Field(default_factory=list, max_length=512, repr=False)
+
+    @field_validator("chat_images")
+    @classmethod
+    def validate_images(cls, images):
+        for image in images:
+            if len(image) > 2796204:
+                raise ValueError("Imagen demasiado grande")
+            data = base64.b64decode(image, validate=True)
+            if len(data) > 2097152 or not data.startswith(bytes.fromhex("ffd8ff")):
+                raise ValueError("Imagen JPEG inválida")
+        return images
+
+
     material_id: int
     book_title: str
     methodology: str = "erca"
@@ -265,6 +287,9 @@ class StudyPlanTurnRequest(BaseModel):
 
 
 class StudyPlanGraphState(TypedDict, total=False):
+    retrieval: str
+    review_passed: bool
+    retry_keywords: str
     mode: Literal["overview", "turn"]
     material_id: int
     book_title: str
@@ -303,3 +328,11 @@ class StudyPlanGraphState(TypedDict, total=False):
     traces: Annotated[list[dict[str, Any]], operator.add]
     consumption_logs: Annotated[list[dict[str, Any]], operator.add]
     total_tokens: int
+
+
+class EvidenceReview(BaseModel):
+    relevant: bool
+    grounded: bool
+    answers_question: bool
+    pages: list[int]
+    keywords: str = Field(description="Términos alternativos de búsqueda si la revisión falla.")

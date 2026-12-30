@@ -8,6 +8,7 @@ from app.domain.study_plan import (
     BookSectionInput,
     ErcaPhase,
     ErcaStudyPlanOutput,
+    EvidenceReview,
     ScopeSummaryOutput,
     StudyDocumentOutput,
     StudyDocumentSection,
@@ -20,6 +21,73 @@ from app.graphs.study_plan import graph as study_plan_graph
 
 
 class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
+    async def test_adaptive_turns_bypass_plan_mutations(self):
+        prompts: list[str] = []
+
+        async def _fake_invoke(model, messages):
+            prompt = str(messages[-1].content)
+            prompts.append(prompt)
+            if '"borrador":' in prompt:
+                return {
+                    "parsed": EvidenceReview(
+                        relevant=True,
+                        grounded=True,
+                        answers_question=True,
+                        pages=[2],
+                        keywords="",
+                    ),
+                    "raw": MagicMock(usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}),
+                }
+            return MagicMock(content="Respuesta", usage_metadata={"input_tokens": 20, "output_tokens": 10, "total_tokens": 30})
+
+        with patch("app.graphs.study_plan.nodes.llm_infra.build_llm"), patch(
+            "app.graphs.study_plan.nodes.llm_infra.invoke", side_effect=_fake_invoke
+        ) as invoke:
+            for route in ("history", "single", "multi"):
+                prompts.clear()
+                response = await study_plan_api.run_study_plan_turn(StudyPlanTurnRequest(
+                    material_id=1, book_title="Libro", user_message="Consulta",
+                    history=[{"role": "assistant", "content": "Anterior"}],
+                    slice_excerpt="[PDF pág. 2] Fuente de prueba", retrieval=route,
+                ))
+                self.assertEqual("Fuente de prueba" in prompts[0], route != "history")
+                self.assertIn("Respuesta", response["assistant_message"])
+                self.assertFalse(response["plan_updated"])
+                self.assertTrue(response["traces"])
+                if route != "history":
+                    self.assertTrue(response["review_passed"])
+                    self.assertIn("Páginas del PDF: 2", response["assistant_message"])
+            # 1 call for history + 2 calls each for single and multi (answer + verify)
+            self.assertEqual(invoke.call_count, 5)
+
+    async def test_reviewed_answer_hides_ungrounded_draft_and_returns_retry_keywords(self):
+        async def _fake_invoke(model, messages):
+            prompt = str(messages[-1].content)
+            if '"borrador":' in prompt:
+                return {
+                    "parsed": EvidenceReview(
+                        relevant=True,
+                        grounded=False,
+                        answers_question=False,
+                        pages=[2],
+                        keywords="fotosíntesis clorofila",
+                    ),
+                    "raw": MagicMock(usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}),
+                }
+            return MagicMock(content="Borrador inventado", usage_metadata={"input_tokens": 15, "output_tokens": 5, "total_tokens": 20})
+
+        with patch("app.graphs.study_plan.nodes.llm_infra.build_llm"), patch(
+            "app.graphs.study_plan.nodes.llm_infra.invoke", side_effect=_fake_invoke
+        ):
+            response = await study_plan_api.run_study_plan_turn(StudyPlanTurnRequest(
+                material_id=1, book_title="Libro", user_message="¿Qué dice?",
+                slice_excerpt="[PDF pág. 2] Texto parcial", retrieval="single",
+            ))
+            self.assertFalse(response["review_passed"])
+            self.assertEqual(response["retry_keywords"], "fotosíntesis clorofila")
+            self.assertNotIn("Borrador inventado", response["assistant_message"])
+            self.assertIn("No encontré evidencia suficiente", response["assistant_message"])
+
     def test_topology_contains_all_conversational_nodes(self):
         drawable = study_plan_graph.get_graph()
         expected = {

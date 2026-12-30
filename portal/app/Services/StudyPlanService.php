@@ -16,16 +16,16 @@ final readonly class StudyPlanService
 
     public function createPlan(User $user, int $materialId, string $methodology = 'erca', ?string $title = null): StudyPlan
     {
-        $id = $this->conversation->createPlan((object) $user->only(['id','institution_id']), $materialId, $methodology, $title, 'study-plan-'.Str::uuid());
+        $id = $this->conversation->createPlan((object) $user->only(['id', 'institution_id']), $materialId, $methodology, $title, 'study-plan-'.Str::uuid());
 
         return StudyPlan::with(['messages', 'material'])->findOrFail($id);
     }
 
-    public function sendMessage(StudyPlan $plan, User $user, string $userMessage): StudyPlan
+    public function sendMessage(StudyPlan $plan, User $user, string $userMessage, array $images = []): StudyPlan
     {
         abort_unless((int) $plan->institution_id === (int) $user->institution_id
             && ($user->role !== 'teacher' || (int) $plan->user_id === (int) $user->id), 403);
-        $this->conversation->sendMessage((object) $plan->attributesToArray(), (object) $user->only(['id','institution_id']), $userMessage);
+        $this->conversation->sendMessage((object) $plan->attributesToArray(), (object) $user->only(['id', 'institution_id']), $userMessage, $images);
 
         return $plan->fresh(['messages', 'material']);
     }

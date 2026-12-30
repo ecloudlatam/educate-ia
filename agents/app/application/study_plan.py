@@ -1,4 +1,5 @@
 import uuid
+from contextlib import nullcontext
 from typing import Any, Callable
 
 from app.application.ports import Graph
@@ -53,13 +54,17 @@ async def run_study_plan_overview(payload: StudyPlanOverviewRequest, *, runtime:
 
 
 
-async def run_study_plan_turn(payload: StudyPlanTurnRequest, *, runtime: Callable[[], Graph], default_model: Callable[[], str], settings: Callable[[], dict]) -> dict[str, Any]:
+async def run_study_plan_turn(payload: StudyPlanTurnRequest, *, runtime: Callable[[], Graph], default_model: Callable[[], str], settings: Callable[[], dict], visuals: Callable = nullcontext) -> dict[str, Any]:
     run_uuid = uuid.uuid4()
     run_id_str = str(run_uuid)
     thread_id = payload.thread_id or f"study-plan-{run_id_str}"
 
     initial_state: StudyPlanGraphState = {
         "mode": "turn",
+        "retrieval": payload.retrieval,
+        "review_passed": False,
+        "retry_keywords": "",
+        "assistant_message": "",
         "material_id": payload.material_id,
         "book_title": payload.book_title,
         "methodology": payload.methodology,
@@ -96,7 +101,11 @@ async def run_study_plan_turn(payload: StudyPlanTurnRequest, *, runtime: Callabl
         "configurable": {"thread_id": thread_id},
     }
 
-    final_state = await runtime().ainvoke(initial_state, config=run_config)
+    async with visuals(payload) as notice:
+        final_state = await runtime().ainvoke(initial_state, config=run_config)
+    reply = final_state.get("assistant_message") or ""
+    if notice and final_state.get("action") != "fetch_scope":
+        reply = f"{notice}\n\n{reply}".strip()
     turn_traces = [
         t for t in (final_state.get("traces") or []) if t.get("langsmith_run_id") == run_id_str
     ]
@@ -119,7 +128,9 @@ async def run_study_plan_turn(payload: StudyPlanTurnRequest, *, runtime: Callabl
         "page_end": final_state.get("page_end"),
         "section_ids": final_state.get("section_ids") or [],
         "scope_summary": final_state.get("scope_summary") or payload.scope_summary,
-        "assistant_message": final_state.get("assistant_message") or "",
+        "assistant_message": reply,
+        "review_passed": final_state.get("review_passed", False),
+        "retry_keywords": final_state.get("retry_keywords", ""),
         "plan_json": final_state.get("plan_json"),
         "plan_updated": bool(final_state.get("plan_updated")),
         "generated_document": final_state.get("generated_document"),

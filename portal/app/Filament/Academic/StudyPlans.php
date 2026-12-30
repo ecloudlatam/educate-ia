@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\ModulePermissions;
 use App\Services\StudyPlanService;
 use App\Study\Application\BrowsePlans;
+use App\Study\Infrastructure\ChatImages;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
@@ -38,6 +39,8 @@ class StudyPlans extends Page implements HasTable
     protected static string $view = 'filament.study-plans';
 
     public ?int $activePlanId = null;
+
+    public array $chatImages = [];
 
     public string $chatInput = '';
 
@@ -230,6 +233,7 @@ class StudyPlans extends Page implements HasTable
         }
         $this->activePlanId = $plan->id;
         $this->chatInput = '';
+        $this->chatImages = [];
         $this->sidebarTab = 'index';
         $this->dispatch('open-modal', id: 'study-plan-chat-modal');
     }
@@ -238,6 +242,7 @@ class StudyPlans extends Page implements HasTable
     {
         $this->activePlanId = null;
         $this->chatInput = '';
+        $this->chatImages = [];
         $this->dispatch('close-modal', id: 'study-plan-chat-modal');
     }
 
@@ -245,6 +250,12 @@ class StudyPlans extends Page implements HasTable
     {
         $this->chatInput = $prompt;
         $this->sendChatMessage();
+    }
+
+    public function removeChatImage(int $index): void
+    {
+        unset($this->chatImages[$index]);
+        $this->chatImages = array_values($this->chatImages);
     }
 
     public function sendChatMessage(): void
@@ -259,16 +270,22 @@ class StudyPlans extends Page implements HasTable
         }
 
         $message = trim($this->chatInput);
-        if ($message === '') {
+        if ($message === '' && ! $this->chatImages) {
             return;
         }
 
         /** @var User $user */
         $user = auth()->user();
 
+        $this->validate([
+            'chatImages' => 'array|max:4',
+            'chatImages.*' => 'required|file|max:2048|mimetypes:image/jpeg,image/png,image/webp|dimensions:max_width=4096,max_height=4096',
+        ]);
+        $images = app(ChatImages::class)->encode($this->chatImages);
         try {
-            $updatedPlan = app(StudyPlanService::class)->sendMessage($plan, $user, $message);
+            $updatedPlan = app(StudyPlanService::class)->sendMessage($plan, $user, $message, $images);
             $this->chatInput = '';
+            $this->chatImages = [];
             $lastMsg = $updatedPlan->messages->last();
             if ($lastMsg && ! empty($lastMsg->meta['document_updated'])) {
                 $this->sidebarTab = 'docs';
