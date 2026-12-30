@@ -232,18 +232,19 @@ class StudyPlans extends Page implements HasTable
         $this->chatImages = array_values($this->chatImages);
     }
 
-    public function sendChatMessage(): void
+    public function sendChatMessage(?string $submittedText = null): void
     {
         if (! $this->activePlanId) {
             return;
         }
 
         $plan = $this->findScopedPlan($this->activePlanId);
-        if (! $plan) {
+        if (! $plan || $plan->command_id) {
             return;
         }
 
-        $message = trim($this->chatInput);
+        $rawInput = $submittedText !== null ? $submittedText : $this->chatInput;
+        $message = trim($rawInput);
         if ($message === '' && ! $this->chatImages) {
             return;
         }

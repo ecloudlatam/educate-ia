@@ -816,7 +816,7 @@ def _format_document_for_chat(doc_dict: dict[str, Any], closing_note: str = "") 
     sections = doc_dict.get("sections") or []
     total_items = sum(len(s.get("items") or []) for s in sections if isinstance(s, dict))
 
-    lines = [f"DOCUMENTO WORD GENERADO ({kind_label}): {title}"]
+    lines = [f"Documento Word listo ({kind_label}): {title}"]
     meta = [p for p in [str(doc_dict.get("subject_area") or "").strip(), duration] if p]
     if meta:
         lines.append(" | ".join(meta))

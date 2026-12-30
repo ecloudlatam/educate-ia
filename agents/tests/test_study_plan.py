@@ -416,7 +416,7 @@ class StudyPlanGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(t5["plan_updated"])
         self.assertEqual(t5["generated_document"]["document_kind"], "exam")
         self.assertEqual(t5["generated_document"]["sections"][0]["image_ids"], [42])
-        self.assertIn("DOCUMENTO WORD GENERADO", t5["assistant_message"])
+        self.assertIn("Documento Word listo", t5["assistant_message"])
 
     @patch("app.infrastructure.typesafe_gate.build_classifier")
     @patch("app.infrastructure.llm.build_llm")
