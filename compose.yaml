@@ -8,6 +8,7 @@ services:
       - path: ./agents/.env
         required: false
     environment:
+      QUESTION_BUS_URL: ${QUESTION_BUS_URL-redis://question-bus:6379}
       HOST: "0.0.0.0"
       PORT: "8000"
       DATABASE_URL: ${AGENTS_DATABASE_URL:-postgresql://postgres:postgres@host.docker.internal:54422/postgres}
@@ -23,6 +24,7 @@ services:
       start_period: 10s
     networks:
       - educa
+      - question-messages
 
   vision:
     build:
@@ -55,6 +57,8 @@ services:
       - path: ./portal/.env
         required: false
     environment:
+      QUESTION_BUS_URL: ${QUESTION_BUS_URL-redis://question-bus:6379}
+      QUEUE_CONNECTION: database
       PORT: "8080"
       APP_URL: ${APP_URL:-http://localhost:8080}
       AGENTS_URL: http://agents:8000
@@ -88,11 +92,24 @@ services:
       start_period: 20s
     networks:
       - educa
+      - question-messages
+
+  question-bus:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - question_bus_data:/data
+    networks:
+      - question-messages
 
 volumes:
+  question_bus_data:
   references:
   portal_public:
 
 networks:
+  question-messages:
+    internal: true
   educa:
     name: educa-services

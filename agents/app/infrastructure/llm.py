@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langsmith.run_helpers import get_current_run_tree
 
+from app.infrastructure import circuits
 from app.core.config import get_default_gemini_model, get_gemini_api_key
 
 
@@ -25,6 +27,7 @@ def build_llm(model_name: str | None = None) -> ChatGoogleGenerativeAI:
         model=resolved_model,
         google_api_key=api_key,
         temperature=0.25,
+        max_retries=1,
     )
 
 
@@ -36,3 +39,9 @@ def extract_tokens(raw_msg: Any) -> tuple[int, int, int]:
         total_tok = int(usage.get("total_tokens", 0) or (prompt_tok + comp_tok))
         return prompt_tok, comp_tok, total_tok
     return 0, 0, 0
+
+
+async def invoke(model: Any, messages: Any) -> Any:
+    with circuits.gemini.call():
+        async with asyncio.timeout(120):
+            return await model.ainvoke(messages)

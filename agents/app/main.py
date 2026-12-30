@@ -7,11 +7,12 @@ from app.api.oral import router as oral_router
 from app.api.questions import router as questions_router
 from app.api.study_plan import router as study_plan_router
 from app.infrastructure.checkpointer import lifespan_checkpointer
+from app.infrastructure.question_bus import question_listener
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    async with lifespan_checkpointer():
+    async with lifespan_checkpointer(), question_listener():
         yield
 
 

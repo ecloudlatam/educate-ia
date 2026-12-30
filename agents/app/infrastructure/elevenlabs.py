@@ -11,6 +11,7 @@ from app.core.config import (
     get_elevenlabs_api_key,
     get_optional_elevenlabs_agent_id,
 )
+from app.infrastructure import circuits
 from app.domain.oral import Exam, Session
 
 PROMPT = """Eres el examinador oral académico de Educa IA. Habla en español, con tono claro, neutral y respetuoso.
@@ -50,16 +51,17 @@ async def eleven(
 ) -> dict[str, Any]:
     key = get_elevenlabs_api_key()
     try:
-        async with httpx.AsyncClient(timeout=40) as client:
-            response = await client.request(
-                method or ("POST" if payload is not None else "GET"),
-                f"https://api.elevenlabs.io/v1/{path}",
-                params=params,
-                json=payload,
-                headers={"xi-api-key": key},
-            )
-            response.raise_for_status()
-            return response.json()
+        with circuits.elevenlabs.call():
+            async with httpx.AsyncClient(timeout=40) as client:
+                response = await client.request(
+                    method or ("POST" if payload is not None else "GET"),
+                    f"https://api.elevenlabs.io/v1/{path}",
+                    params=params,
+                    json=payload,
+                    headers={"xi-api-key": key},
+                )
+                response.raise_for_status()
+                return response.json()
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (400, 422):
             detail = exc.response.json().get("detail")

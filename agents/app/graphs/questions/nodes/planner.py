@@ -128,7 +128,8 @@ async def plan_exam(state: QuestionGraphState) -> dict[str, Any]:
     try:
         llm = llm_infra.build_llm(model_name)
         structured = llm.with_structured_output(ExamBlueprint, include_raw=True)
-        result = await structured.ainvoke(
+        result = await llm_infra.invoke(
+            structured,
             [SystemMessage(content=system_text), HumanMessage(content=user_prompt)]
         )
         duration_ms = int((time.perf_counter() - started) * 1000)

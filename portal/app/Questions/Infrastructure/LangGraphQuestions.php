@@ -14,7 +14,7 @@ final readonly class LangGraphQuestions implements QuestionGenerator
 {
     public function __construct(private CircuitBreaker $breaker, private ApiUsageLogger $logger) {}
 
-    public function generate(GenerationRequest $request): GeneratedQuestions
+    public function payload(GenerationRequest $request): array
     {
         $source = $request->source;
         $slice = $request->slice;
@@ -46,34 +46,46 @@ final readonly class LangGraphQuestions implements QuestionGenerator
             }
         }
 
+        return [
+            'source_material_id' => $sourceId,
+            'source_title' => (string) $source->title,
+            'institution_id' => (int) $config['institution_id'],
+            'group_id' => $groupId,
+            'user_id' => (int) $config['user_id'],
+            'page_start' => (int) $slice['page_start'],
+            'page_end' => (int) $slice['page_end'],
+            'section_titles' => $sectionTitles,
+            'context_excerpt' => $contextExcerpt,
+            'images' => $encodedImages,
+            'question_types' => $selectedTypes,
+            'questions_per_type' => min(10, $perType),
+            'questions_by_type' => $questionsByType,
+            'create_scenario' => (bool) ($config['create_scenario'] ?? false),
+            'model_name' => (string) config('exam.gemini_model', 'gemini-2.5-flash'),
+        ];
+    }
+
+    public function generate(GenerationRequest $request): GeneratedQuestions
+    {
         $response = $this->breaker->execute('question-graph', fn () => Http::baseUrl((string) config('exam.agents_url'))
             ->withToken((string) config('exam.internal_token'))
             ->acceptJson()
             ->timeout(180)
-            ->post('/graph/questions', [
-                'source_material_id' => $sourceId,
-                'source_title' => (string) $source->title,
-                'institution_id' => (int) $config['institution_id'],
-                'group_id' => $groupId,
-                'user_id' => (int) $config['user_id'],
-                'page_start' => (int) $slice['page_start'],
-                'page_end' => (int) $slice['page_end'],
-                'section_titles' => $sectionTitles,
-                'context_excerpt' => $contextExcerpt,
-                'images' => $encodedImages,
-                'question_types' => $selectedTypes,
-                'questions_per_type' => $perType,
-                'questions_by_type' => $questionsByType,
-                'create_scenario' => (bool) ($config['create_scenario'] ?? false),
-                'model_name' => (string) config('exam.gemini_model', 'gemini-2.5-flash'),
-            ]));
+            ->post('/graph/questions', $this->payload($request)));
 
         if (! $response->successful()) {
             $detail = (string) ($response->json('detail') ?: 'El servicio LangGraph en agents rechazó la ejecución.');
             throw new \RuntimeException($detail);
         }
 
-        $payload = $response->json() ?? [];
+        return $this->decode($request, $response->json() ?? []);
+    }
+
+    public function decode(GenerationRequest $request, array $payload): GeneratedQuestions
+    {
+        $config = $request->config;
+        $groupId = $request->groupId;
+        $sourceId = (int) $request->source->id;
         $runId = isset($payload['langsmith_run_id']) ? (string) $payload['langsmith_run_id'] : null;
         $logs = is_array($payload['consumption_logs'] ?? null) ? $payload['consumption_logs'] : [];
 

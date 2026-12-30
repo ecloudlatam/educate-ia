@@ -7,18 +7,23 @@ use App\Filament\Academic\Documents;
 use App\Filament\Academic\QuestionGenerator;
 use App\Filament\Pages\Workspace;
 use App\Models\User;
+use App\Services\BookIndexer;
+use App\Services\Questionnaire;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
+use Tests\WithIngestion;
 
 class BookGraphAndApiConsumptionTest extends TestCase
 {
     use RefreshDatabase;
-    use \Tests\WithIngestion;
+    use WithIngestion;
 
     private function member(int $tenant, string $role = 'teacher'): User
     {
@@ -73,7 +78,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
 
         $fakePng = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
         $bookZipPath = tempnam(sys_get_temp_dir(), 'mineru_book300_');
-        $bookZip = new \ZipArchive();
+        $bookZip = new \ZipArchive;
         $bookZip->open($bookZipPath, \ZipArchive::OVERWRITE);
         $bookZip->addFromString('book_content_list.json', json_encode([
             ['type' => 'text', 'text' => 'Capítulo 1: La Célula', 'text_level' => 1, 'page_idx' => 0],
@@ -393,15 +398,26 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->actingAs($teacher);
         Filament::setCurrentPanel(Filament::getPanel('teacher'));
 
-        Livewire::test(QuestionGenerator::class)
-            ->callAction('generateGraph', [
-                'usage_mode' => 'virtual_exam',
-                'source_material_id' => $materialId,
-                'title' => 'Parcial Termodinámica LangGraph',
-                'oral_count' => 1,
-            ])
-            ->assertHasNoActionErrors()
-            ->assertSee('Parcial Termodinámica LangGraph');
+        config(['queue.default' => 'database']);
+        $form = [
+            'usage_mode' => 'virtual_exam',
+            'source_material_id' => $materialId,
+            'title' => 'Parcial Termodinámica LangGraph',
+            'oral_count' => 1,
+        ];
+        Livewire::test(QuestionGenerator::class)->callAction('generateGraph', $form)
+            ->assertHasNoActionErrors()->assertSee('En cola');
+        Livewire::test(QuestionGenerator::class)->callAction('generateGraph', $form)
+            ->assertHasNoActionErrors();
+        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseMissing('materials', ['title' => $form['title']]);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/graph/questions'));
+
+        auth()->logout();
+        Queue::connection('database')->pop()->fire();
+        $this->actingAs($teacher);
+        Livewire::test(QuestionGenerator::class)->assertSee('Cuestionario generado');
+        $this->assertDatabaseHas('question_generations', ['status' => 'completed', 'active_key' => null]);
 
         $created = DB::table('materials')->where('title', 'Parcial Termodinámica LangGraph')->sole();
         $this->assertStringContainsString('ls-run-12345-uuid', (string) $created->parse_options);
@@ -428,6 +444,38 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ->assertSee('LangGraph · Preguntas abiertas')
             ->mountAction('langgraphTopology')
             ->assertSee('educa_question_graph');
+    }
+
+    public function test_generation_rechecks_access_in_the_worker_and_releases_failed_requests(): void
+    {
+        config(['queue.default' => 'database']);
+        Http::fake();
+        $teacher = $this->member($this->institution());
+        $sourceId = DB::table('materials')->insertGetId([
+            'institution_id' => $teacher->institution_id, 'user_id' => $teacher->id, 'kind' => 'questions',
+            'usage_mode' => 'source_document', 'title' => 'Libro', 'body' => 'Contenido',
+        ]);
+        $this->actingAs($teacher);
+        Filament::setCurrentPanel(Filament::getPanel('teacher'));
+        $form = ['usage_mode' => 'virtual_exam', 'oral_count' => 1, 'title' => 'Privado', 'source_material_id' => $sourceId];
+        Livewire::test(QuestionGenerator::class)->callAction('generateGraph', $form)->assertHasNoActionErrors();
+        $other = $this->member($teacher->institution_id);
+        Livewire::actingAs($other)->test(QuestionGenerator::class)->assertDontSee('Privado');
+        $teacher->forceFill(['pending_activation' => true])->save();
+        $job = Queue::connection('database')->pop();
+        try {
+            $job->fire();
+            $this->fail('El trabajo debió rechazar una cuenta inactiva.');
+        } catch (HttpException $error) {
+            $this->assertSame(403, $error->getStatusCode());
+            $job->fail($error);
+        }
+        Http::assertNothingSent();
+        $this->assertDatabaseHas('question_generations', ['status' => 'failed', 'active_key' => null]);
+        $this->assertDatabaseMissing('materials', ['title' => 'Privado']);
+        $teacher->forceFill(['pending_activation' => false])->save();
+        Livewire::actingAs($teacher)->test(QuestionGenerator::class)->assertSee('No se pudo generar')
+            ->callAction('generateGraph', $form)->assertSee('En cola');
     }
 
     public function test_document_index_shows_all_subtopics_without_converting_source_text_to_questions(): void
@@ -469,7 +517,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
             'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->fakePageDecisions([['skip', ''], ['chapter', 'Lengua y Cultura'], ['continue', '']]);
-        app(\App\Services\BookIndexer::class)->indexPages($id, [
+        app(BookIndexer::class)->indexPages($id, [
             ['page' => 13, 'markdown' => 'Índice impreso Lengua y Cultura'],
             ['page' => 14, 'markdown' => "## Escritura creativa\n\n**12.** **Elabora** el castellano con *énfasis* <script>alert(1)</script><img src=x onerror=alert(1)>\n\n* **a)** **Agrupen** los folletos\n\n<table><tr><td onclick=\"alert(1)\">¿Qué personajes participan en castellano?</td><td></td></tr></table>", 'footer' => '12'],
             ['page' => 15, 'markdown' => "Compara dos dialectos. 2 * 3 = 6\n\n| Dialecto | Región |\n| --- | --- |\n| Costeño | Costa |", 'footer' => 'Editorial'],
@@ -524,7 +572,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
         ]);
 
         $tmpZip = tempnam(sys_get_temp_dir(), 'mineru_portal_');
-        $zip = new \ZipArchive();
+        $zip = new \ZipArchive;
         $zip->open($tmpZip, \ZipArchive::OVERWRITE);
         $zip->addFromString('book_content_list.json', json_encode([
             ['type' => 'text', 'text' => 'Escritura creativa', 'text_level' => 2, 'page_idx' => 0],
@@ -544,7 +592,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
         Http::preventStrayRequests();
 
         $material = DB::table('materials')->find($materialId);
-        $result = app(\App\Services\Questionnaire::class)->result('batch-109', $material);
+        $result = app(Questionnaire::class)->result('batch-109', $material);
         $this->assertNotNull($result);
         $this->assertSame(1, $result['page_count']);
         $this->assertSame(2, $result['images_count']);
@@ -587,7 +635,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
         $this->fakePageDecisions([
             ['skip', ''], ['skip', ''], ['skip', ''], ['chapter', 'Unidad 1: La comunicación oral y la argumentación'],
         ]);
-        $indexer = app(\App\Services\BookIndexer::class);
+        $indexer = app(BookIndexer::class);
         $indexer->indexPages($materialId, [
             ['page' => 2, 'markdown' => "# Créditos\nISBN 978-9942-00-000-0. Derechos reservados. Prohibida su reproducción."],
             ['page' => 5, 'markdown' => "# Conoce tu libro\nEl Portafolio Mentor desarrollado por Maya Ediciones incluye libros de texto oficiales con respuestas, soporte técnico permanente y chatbot."],
@@ -628,7 +676,7 @@ class BookGraphAndApiConsumptionTest extends TestCase
             ['section', 'La tradición oral y la leyenda'], ['section', 'El diálogo y la escucha activa'],
             ['continue', ''], ['chapter', 'Unidad 2 Leer para comprender el mundo'],
         ]);
-        $indexer = app(\App\Services\BookIndexer::class);
+        $indexer = app(BookIndexer::class);
         $indexer->indexPages($materialId, [
             ['page' => 1, 'markdown' => "# LENGUA Y LITERATURA\n## LIBRO RESUELTO\n# 6"],
             ['page' => 5, 'markdown' => "## Maya Ediciones: sembrando educación en Ecuador\nPortafolio Mentor para docentes."],

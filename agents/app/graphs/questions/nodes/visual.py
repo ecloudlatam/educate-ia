@@ -107,7 +107,8 @@ async def node_image_choice(state: QuestionGraphState) -> dict[str, Any]:
     try:
         llm = llm_infra.build_llm(model_name)
         structured = llm.with_structured_output(GeneratedImageBatch, include_raw=True)
-        result = await structured.ainvoke(
+        result = await llm_infra.invoke(
+            structured,
             [SystemMessage(content=system_text), HumanMessage(content=human_content)]
         )
         duration_ms = int((time.perf_counter() - started) * 1000)

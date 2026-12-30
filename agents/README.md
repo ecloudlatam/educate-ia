@@ -48,3 +48,22 @@ langgraph dev
 Esto levanta el servidor local en `http://127.0.0.1:2024` y abre **LangSmith Studio** mostrando el nodo `index_slice`, el coordinador `plan_exam`, la bifurcación paralela a los 7 nodos por tipo de pregunta (`node_multiple_choice`, `node_open_ended`, `node_true_false`, `node_fill_blank`, `node_matching`, `node_sequence`, `node_image_choice`), `join_questions`, el bucle de refinamiento (`evaluate_quality` ↔ `refine_questions`), `node_scenario` y `compile_material`.
 
 En runtime HTTP (`POST /graph/questions` y `POST /graph/study-plan/*`), el servicio usa **`AsyncPostgresSaver`** sobre PostgreSQL/Supabase cuando `DATABASE_URL` está configurada (crea sus tablas de checkpoint automáticamente al arrancar FastAPI y sobrevive a reinicios del contenedor), con respaldo en `MemorySaver` solo cuando no existe `DATABASE_URL` (por ejemplo en pruebas unitarias). El estado de cada hilo se consulta en `GET /graph/threads/{thread_id}` y `GET /graph/study-plan/threads/{thread_id}`.
+
+### Circuitos de proveedores
+
+Preguntas y planes comparten el circuito de Gemini. Las operaciones de voz usan el de ElevenLabs.
+Cada proceso de Agentes mantiene ambos estados en memoria. Al reiniciar se restablecen.
+Las réplicas no coordinan sus pruebas de recuperación.
+
+Por defecto, cinco fallos transitorios consecutivos abren el circuito durante 60 segundos.
+Cuentan los fallos de transporte, los tiempos de espera y las respuestas HTTP 408, 429 y 5xx.
+Una llamada exitosa reinicia el contador. Los demás errores no lo incrementan.
+Tras la pausa, solo la siguiente solicitud prueba la recuperación. Las demás se rechazan
+mientras la prueba está en curso. Un fallo transitorio reinicia la pausa.
+El registro de transiciones usa los campos `provider` y `circuit`.
+
+Cada proveedor admite un umbral y una pausa en segundos, ambos enteros positivos.
+Usa `GEMINI_CIRCUIT_FAILURES`, `GEMINI_CIRCUIT_COOLDOWN`,
+`ELEVENLABS_CIRCUIT_FAILURES` y `ELEVENLABS_CIRCUIT_COOLDOWN`.
+Gemini tiene un límite de 120 segundos por invocación y un intento del SDK.
+El circuito no encola peticiones ni las reenvía a otro proveedor.

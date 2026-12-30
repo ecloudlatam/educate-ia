@@ -10,5 +10,6 @@ RUN pip install --no-cache-dir torch torchvision --index-url https://download.py
 COPY ${SERVICE_ROOT}/build_weights.py .
 RUN python build_weights.py && rm -f build_weights.py
 COPY ${SERVICE_ROOT}/main.py .
+COPY ${SERVICE_ROOT}/monitoring ./monitoring
 EXPOSE 8000
 CMD ["sh", "-c", "exec uvicorn main:app --host \"$HOST\" --port \"$PORT\""]

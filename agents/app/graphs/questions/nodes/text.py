@@ -57,7 +57,8 @@ async def _run_text_node(state: QuestionGraphState, qtype: str) -> dict[str, Any
     try:
         llm = llm_infra.build_llm(model_name)
         structured = llm.with_structured_output(GeneratedTextBatch, include_raw=True)
-        result = await structured.ainvoke(
+        result = await llm_infra.invoke(
+            structured,
             [SystemMessage(content=system_text), HumanMessage(content=user_prompt)]
         )
         duration_ms = int((time.perf_counter() - started) * 1000)

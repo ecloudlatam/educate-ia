@@ -7,22 +7,22 @@ use App\Models\Institution;
 use App\Models\StudyPlan;
 use App\Models\User;
 use App\Services\ModulePermissions;
+use App\Study\Infrastructure\RelayStudyMessages;
+use App\Study\Infrastructure\StudyStreams;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\TestCase;
+use Tests\WithIngestion;
 
 class StudyPlanFlowTest extends TestCase
 {
     use RefreshDatabase;
-    use \Tests\WithIngestion;
+    use WithIngestion;
 
-    public function test_representative_can_create_study_plan_chat_refute_and_generate_erca(): void
+    private function studyFixture(): array
     {
-        config()->set('exam.agents_url', 'http://agents.test');
-        config()->set('exam.internal_token', 'secret-token');
-
         $inst = Institution::create(['name' => 'Instituto ERCA']);
         $rep = new User;
         $rep->forceFill([
@@ -49,6 +49,67 @@ class StudyPlanFlowTest extends TestCase
             'updated_at' => now(),
         ]);
 
+        return [$rep, $materialId];
+    }
+
+    public function test_study_bus_handles_overview_and_two_step_scope(): void
+    {
+        [$rep,$materialId] = $this->studyFixture();
+        $url = getenv('EDUCATE_TEST_BUS_URL');
+        config(['exam.question_bus_url' => $url ?: 'redis://localhost']);
+        Http::fake();
+        $this->actingAs($rep);
+        $this->get('/representante/planes-estudio')->assertOk();
+        $component = Livewire::test(StudyPlans::class)->callAction('create_plan', ['material_id' => $materialId, 'methodology' => 'erca', 'title' => 'Plan']);
+        $plan = StudyPlan::sole();
+        $this->assertSame('pending', $plan->agent_status);
+        $streams = $url ? null : $this->mock(StudyStreams::class);
+        $streams?->shouldReceive('publish')->times(4);
+        $streams?->shouldReceive('acknowledge')->times(8);
+        $relay = app(RelayStudyMessages::class);
+        $advance = function (array $payload) use ($plan, $relay, $streams) {
+            $id = $plan->command_id;
+            $event = ['id' => $id, 'event' => 'study.completed', 'payload' => json_encode(['thread_id' => $plan->thread_id, ...$payload])];
+            $streams?->shouldReceive('receive')->twice()->andReturn([], ['1-0' => $event, '2-0' => $event]);
+            $relay->execute();
+            for ($i = 0; $i < 50 && $plan->command_id === $id; $i++) {
+                if (! $streams) {
+                    usleep(100000);
+                }
+                $relay->execute();
+                $plan->refresh();
+            }
+            $this->assertNotSame($id, $plan->command_id);
+            $this->assertNotSame('failed', $plan->agent_status);
+        };
+        $advance(['assistant_message' => 'Hola', 'book_summary' => 'Biología', 'total_tokens' => 120]);
+        $this->assertSame('awaiting_scope', $plan->stage);
+        $component->set('chatInput', 'Páginas 1 a 5')->call('sendChatMessage');
+        $plan->refresh();
+        $this->assertNotNull($plan->command_id);
+        $component->set('chatInput', 'Otra solicitud')->call('sendChatMessage');
+        $this->assertSame($plan->command_id, $plan->fresh()->command_id);
+        $advance(['action' => 'fetch_scope', 'page_start' => 1, 'page_end' => 5, 'total_tokens' => 80]);
+        $this->assertNotNull($plan->command_id);
+        $advance(['action' => 'reply', 'stage' => 'awaiting_summary_approval', 'scope_summary' => 'Resumen', 'assistant_message' => '¿Confirmas?', 'total_tokens' => 140]);
+        $this->assertNull($plan->command_id);
+        $this->assertSame(340, $plan->total_tokens);
+        $this->assertSame(3, $plan->messages()->count());
+        $component->set('chatInput', 'Apruebo el resumen')->call('sendChatMessage');
+        $plan->refresh();
+        $advance(['action' => 'reply', 'stage' => 'plan_generated', 'assistant_message' => 'Plan listo', 'plan_updated' => true, 'plan_json' => ['title' => 'Plan ERCA']]);
+        $this->assertSame(1, $plan->version);
+        $this->assertSame('Plan ERCA', $plan->plan_json['title']);
+        $this->assertSame(5, $plan->messages()->count());
+        Http::assertNothingSent();
+    }
+
+    public function test_representative_can_create_study_plan_chat_refute_and_generate_erca(): void
+    {
+        config()->set('exam.agents_url', 'http://agents.test');
+        config()->set('exam.internal_token', 'secret-token');
+
+        [$rep,$materialId] = $this->studyFixture();
         Http::fake([
             'http://agents.test/graph/study-plan/overview' => Http::response([
                 'thread_id' => 'study-plan-test-thread',

@@ -15,6 +15,13 @@ final readonly class GenerateQuestionnaire
 
     public function execute(array $config): array
     {
+        $request = $this->prepare($config);
+
+        return $this->complete($request, $this->generator->generate($request));
+    }
+
+    public function prepare(array $config): GenerationRequest
+    {
         $sourceId = (int) $config['source_material_id'];
 
         $source = $this->store->source((int) $config['institution_id'], $sourceId);
@@ -45,9 +52,13 @@ final readonly class GenerateQuestionnaire
         $sectionTitles = array_map(fn (object $s): string => (string) $s->title, $slice['sections']);
         $contextExcerpt = $this->boundedContext($slice['chunks'], $slice['text'], 52000);
 
-        $request = new GenerationRequest($source, $slice, $sectionTitles, $contextExcerpt, $selectedTypes,
+        return new GenerationRequest($source, $slice, $sectionTitles, $contextExcerpt, $selectedTypes,
             $perType, $questionsByType, $usageMode, $groupId, $config);
-        $result = $this->generator->generate($request);
+    }
+
+    public function complete(GenerationRequest $request, GeneratedQuestions $result): array
+    {
+        $usageMode = $request->usageMode;
         QuestionPolicy::validate($usageMode, $result->items);
         $questions = $answers = [];
         foreach ($result->items as $item) {

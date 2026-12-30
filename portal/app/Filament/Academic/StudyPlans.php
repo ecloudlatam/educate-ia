@@ -99,7 +99,7 @@ class StudyPlans extends Page implements HasTable
                         $this->openChat($plan->id);
                         Notification::make()
                             ->title('Sesión de planificación creada')
-                            ->body('El agente preparó el resumen inicial del libro. Responde en el chat para elegir páginas o unidad.')
+                            ->body($plan->command_id ? 'Preparando el resumen. Puedes cerrar y volver al chat.' : 'El agente preparó el resumen inicial del libro. Responde en el chat para elegir páginas o unidad.')
                             ->success()
                             ->send();
                     } catch (\Throwable $e) {
@@ -126,6 +126,7 @@ class StudyPlans extends Page implements HasTable
     public function table(Table $table): Table
     {
         return $table
+            ->poll(config('exam.question_bus_url') ? '10s' : null)
             ->heading('Historial de planes de estudio')
             ->description('Cada registro conserva su propio chat conversacional, resumen validado y planificación estructurada por metodología.')
             ->query(fn (): Builder => $this->tableQuery())
@@ -159,7 +160,9 @@ class StudyPlans extends Page implements HasTable
                         'awaiting_summary_approval' => 'warning',
                         default => 'gray',
                     })
-                    ->formatStateUsing(fn (string $state): string => match ($state) {
+                    ->formatStateUsing(fn (string $state, StudyPlan $record): string => match ($record->agent_status ?? $state) {
+                        'pending' => 'Procesando',
+                        'failed' => 'Error del agente',
                         'plan_generated' => 'Plan listo',
                         'awaiting_summary_approval' => 'Validando resumen',
                         default => 'Esperando páginas',

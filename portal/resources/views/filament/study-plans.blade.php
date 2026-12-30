@@ -525,7 +525,14 @@
                         </div>
                     @endif
 
-                    {{-- Caja de mensaje --}}
+                    @if ($plan->command_id)
+                        <div wire:poll.3s role="status">Preparando respuesta… Puedes cerrar y volver al chat.</div>
+                    @elseif ($plan->agent_status === 'failed' && $plan->stage === 'preparing')
+                        <div role="alert">No se pudo preparar el resumen. Crea otra sesión para reintentarlo.</div>
+                    @else
+                    @if ($plan->agent_status === 'failed')
+                        <div role="alert">No se pudo procesar el mensaje. Vuelve a enviarlo.</div>
+                    @endif
                     <form wire:submit.prevent="sendChatMessage" class="sp-chat-form">
                         <input
                             type="text"
@@ -537,6 +544,7 @@
                             Enviar
                         </x-filament::button>
                     </form>
+                    @endif
                 </div>
             </div>
         @endif

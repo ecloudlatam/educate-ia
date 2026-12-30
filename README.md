@@ -66,3 +66,22 @@ En el proyecto enlazado, cada servicio compila desde la raíz del monorepo. Conf
 [Dockerfiles en Railway](https://docs.railway.com/builds/dockerfiles) · [Red privada en Railway](https://docs.railway.com/private-networking)
 
 Los despliegues desde GitHub usan la rama principal. Para un despliegue manual con estas variables ejecuta `railway up --service educate-ia` desde la raíz del repositorio o selecciona el otro servicio correspondiente.
+
+### Generación de preguntas con Redis Streams
+
+Compose y Dokploy habilitan un Redis privado con volumen persistente. Solo Portal y Agentes se conectan a esa red interna. Los mensajes contienen fragmentos de documentos y pueden incluir imágenes. Restringe el acceso al volumen y a sus copias de seguridad.
+
+Fuera de Compose, configura la misma `QUESTION_BUS_URL` privada en ambos procesos. Instala las dependencias de Composer y requirements.txt, aplica `php artisan migrate` y mantén activos `php artisan queue:work`, `php artisan schedule:work` y Uvicorn con lifespan habilitado. Activa primero Agentes. Para volver al transporte anterior, deja terminar las solicitudes pendientes y configura la variable vacía en ambos servicios antes de reiniciarlos.
+
+1. El trabajo de Laravel guarda el contexto cifrado en `question_outbox`.
+2. Cada cinco segundos el planificador ejecuta `php artisan educa:question-bus`. Reintenta publicar órdenes pendientes en `educate:questions:v1:commands` con el mismo identificador.
+3. Agentes ejecuta el grafo y publica `questions.generated` o `questions.failed` en `educate:questions:v1:results`. Un recibo de dos horas evita repetir la generación. Si el consumidor desaparece durante una ejecución, al recuperar la orden tras once minutos se comunica el fallo para permitir un nuevo intento manual.
+4. El portal vuelve a comprobar permisos, guarda el resultado y elimina el pendiente en una transacción antes de confirmar el mensaje. Las solicitudes sin respuesta caducan al cabo de una hora. Si Redis pierde una orden ya publicada, se aplica esa caducidad.
+
+El bus cubre la generación en segundo plano. La consulta de estado y las funciones de voz conservan sus transportes actuales.
+
+### Planes de estudio en el bus
+
+La misma variable `QUESTION_BUS_URL` habilita dos streams separados para planificación, `educate:study:v1:commands` y `educate:study:v1:results`. Aplica las migraciones del portal antes de activar el planificador. Actualiza Agentes primero para que escuche ambos flujos. Sin la variable se conserva la ruta HTTP anterior. Antes de desactivar el bus, espera a que no haya planes con `command_id` pendiente.
+
+Cada plan admite una orden en curso. El portal guarda el contexto cifrado en el plan, vuelve a verificar el acceso y publica cada cinco segundos las órdenes pendientes. Si el agente solicita páginas, el portal resuelve el rango y emite una segunda orden. El chat consulta el estado mientras espera. Las respuestas repetidas se descartan por identificador. Ante un fallo o una hora sin respuesta, el usuario puede reenviar su mensaje o crear otra sesión si falló el resumen inicial.

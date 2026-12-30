@@ -14,6 +14,7 @@ use App\Library\Application\DeleteMaterial;
 use App\Library\Application\DeletionResult;
 use App\Library\Application\ManageMaterials;
 use App\Models\Material;
+use App\Questions\Application\QueueQuestionnaire;
 use App\Services\ModulePermissions;
 use App\Services\QuestionGraph;
 use App\Services\Questionnaire;
@@ -56,6 +57,46 @@ abstract class MaterialPage extends AcademicPage implements HasTable
     public static function canAccess(): bool
     {
         return parent::canAccess() && (auth()->user()?->can(ModulePermissions::LIBRARY) ?? false);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function getListeners(): array
+    {
+        $listeners = parent::getListeners();
+        $user = auth()->user();
+
+        if (static::MODE === 'generator' && config('broadcasting.default') === 'reverb' && $user) {
+            $listeners["echo-private:questions.{$user->institution_id}.{$user->id},.question.generation.updated"] = 'handleGenerationUpdated';
+        }
+
+        return $listeners;
+    }
+
+    /**
+     * @param  array{generation_id?: int, status?: string, title?: string, material_id?: int|null}  $payload
+     */
+    public function handleGenerationUpdated(array $payload = []): void
+    {
+        if (static::MODE !== 'generator') {
+            return;
+        }
+
+        $status = (string) ($payload['status'] ?? '');
+        $title = trim((string) ($payload['title'] ?? ''));
+
+        if ($status === 'completed') {
+            Notification::make()
+                ->success()
+                ->title($title !== '' ? "Cuestionario listo · {$title}" : 'Cuestionario generado.')
+                ->send();
+        } elseif ($status === 'failed') {
+            Notification::make()
+                ->danger()
+                ->title($title !== '' ? "No se pudo generar «{$title}»." : 'No se pudo generar el cuestionario.')
+                ->send();
+        }
     }
 
     private function tableQuery(): Builder
@@ -202,18 +243,32 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                 ->query(fn (Builder $query, array $data) => app(ManageMaterials::class)->filterUsage($query, $data));
         }
 
+        $latest = fn () => $isGenerator ? app(QueueQuestionnaire::class)->recent((int) auth()->user()->institution_id, (int) auth()->id()) : null;
+
         return $table
             ->heading($isDocumentsOnly ? 'Mis documentos' : ($isGenerator ? 'Cuestionarios y pruebas generadas' : 'Rúbricas de calificación'))
             ->description($isDocumentsOnly
                 ? 'Sube un PDF, DOCX o TXT para organizar su contenido por capítulos y secciones.'
                 : ($isGenerator
-                    ? 'Elige un documento y genera un cuestionario para imprimir o para evaluar por llamada.'
+                    ? function () use ($latest): string {
+                        $generation = $latest();
+
+                        return match ($generation?->status) {
+                            'queued' => "En cola · {$generation->title}",
+                            'running' => "Generando preguntas · {$generation->title}",
+                            'completed' => "Cuestionario generado · {$generation->title}",
+                            'failed' => "No se pudo generar «{$generation->title}». Revisa el documento y vuelve a intentarlo.",
+                            default => 'Elige un documento y genera un cuestionario para imprimir o para evaluar por llamada.',
+                        };
+                    }
                     : 'Define los criterios y puntajes sobre 100 para calificar las respuestas basadas en el conocimiento del libro.'))
             ->query(fn (): Builder => $this->tableQuery())
             ->defaultSort('materials.id', 'desc')
             ->searchable()
             ->searchPlaceholder('Buscar por título, académico o contenido…')
-            ->poll(fn () => $isDocumentsOnly && app(ManageMaterials::class)->pending(static::KIND) ? '8s' : null)
+            ->poll(fn () => config('broadcasting.default') !== 'reverb' && in_array($latest()?->status, ['queued', 'running'], true)
+                ? '5s'
+                : ($isDocumentsOnly && app(ManageMaterials::class)->pending(static::KIND) ? '8s' : null))
             ->columns($columns)
             ->filters($filters, layout: FiltersLayout::AboveContent)
             ->actions([
@@ -554,7 +609,7 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                         }
 
                         try {
-                            $summary = app(QuestionGraph::class)->run([
+                            $queued = app(QueueQuestionnaire::class)->execute([
                                 'source_material_id' => $sourceId,
                                 'title' => $data['title'],
                                 'group_id' => $groupId,
@@ -569,25 +624,13 @@ abstract class MaterialPage extends AcademicPage implements HasTable
                                 'create_scenario' => false,
                             ]);
                         } catch (\Throwable $error) {
-                            Notification::make()
-                                ->danger()
-                                ->title('No se pudo completar la generación con IA')
-                                ->body($error->getMessage())
-                                ->send();
+                            report($error);
+                            Notification::make()->danger()->title('No se pudo iniciar la generación. Inténtalo de nuevo.')->send();
 
                             return;
                         }
 
-                        $traceNote = ! empty($summary['langsmith_run_id'])
-                            ? ' LangSmith Run: '.$summary['langsmith_run_id'].'.'
-                            : '';
-                        Notification::make()
-                            ->success()
-                            ->title("Generadas {$summary['questions_count']} preguntas ({$summary['total_tokens']} tokens).")
-                            ->body(($data['usage_mode'] === 'virtual_exam'
-                                ? 'Usa «Crear evaluación» para preparar la llamada.'
-                                : 'Descarga el examen y su clave en PDF o Word.').$traceNote)
-                            ->send();
+                        Notification::make()->info()->title($queued ? 'Solicitud recibida. Puedes salir de esta pantalla.' : 'Este cuestionario ya se está generando.')->send();
                     }),
 
             ];

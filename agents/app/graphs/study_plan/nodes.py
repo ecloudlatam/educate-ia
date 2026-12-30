@@ -112,7 +112,8 @@ async def generate_book_overview(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(BookOverviewOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=BOOK_OVERVIEW_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -176,7 +177,8 @@ async def classify_turn(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(TurnIntentOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=INTENT_ROUTER_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -470,7 +472,8 @@ async def summarize_slice(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(ScopeSummaryOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=SCOPE_SUMMARY_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -600,7 +603,8 @@ async def generate_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(ErcaStudyPlanOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=ERCA_PLANNER_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -665,7 +669,8 @@ async def revise_erca_plan(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(ErcaStudyPlanOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=ERCA_PLANNER_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -785,7 +790,8 @@ async def generate_document(state: StudyPlanGraphState) -> dict[str, Any]:
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
     structured = llm.with_structured_output(StudyDocumentOutput, include_raw=True)
-    result = await structured.ainvoke(
+    result = await llm_infra.invoke(
+        structured,
         [SystemMessage(content=DOCUMENT_GENERATOR_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -911,7 +917,8 @@ async def answer_conversation(state: StudyPlanGraphState) -> dict[str, Any]:
 
     started = time.perf_counter()
     llm = llm_infra.build_llm(model_name)
-    raw = await llm.ainvoke(
+    raw = await llm_infra.invoke(
+        llm,
         [SystemMessage(content=CONVERSATION_SPECIALIST_SYSTEM_PROMPT), HumanMessage(content=user_prompt)]
     )
     duration_ms = int((time.perf_counter() - started) * 1000)

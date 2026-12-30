@@ -146,3 +146,23 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 - Run `vendor/bin/phpunit` to call the test runner directly. It accepts the same file path and `--filter=testName` arguments.
 
 </laravel-boost-guidelines>
+
+## Portal Educate
+
+Desde `portal/`, usa PHP 8.4, Composer y npm. Para una instalación local nueva:
+
+```sh
+test -f .env || cp .env.example .env
+composer install
+npm ci
+npm run build
+```
+
+Solo si falta la clave de una instalación nueva, ejecuta `php artisan key:generate`. Cambiar una clave existente puede impedir descifrar solicitudes pendientes. Verifica la base local antes de `php artisan migrate`. Para desarrollo usa `php artisan serve` y, si modificas recursos, `npm run dev` en otra terminal. Los procesos en segundo plano necesitan `php artisan queue:work` y `php artisan schedule:work` en terminales separadas. Reinicia los trabajadores si modificas su código.
+
+### Responsabilidades y pruebas
+
+- Controladores, acciones y páginas Filament reciben la entrada y llaman a aplicación. Usa Form Requests para validar HTTP y los adaptadores del módulo para Eloquent, archivos y proveedores.
+- Para cambios de permisos comprueba usuarios de otra institución, grupos y estado de activación. Para cambios de mensajería comprueba entregas repetidas, permisos revocados y fallos de publicación.
+- Ejecuta `php artisan test --compact --filter=StudyPlanFlowTest` para planes o `php artisan test --compact --filter=QuestionGenerationBroadcastTest` para preguntas. Para cubrir las reglas de arquitectura ejecuta la suite completa indicada en la raíz.
+- PHPUnit usa SQLite en memoria. Comprueba que ninguna variable externa apunte a una base compartida. Reserva `EDUCATE_TEST_BUS_URL` para una instancia Redis desechable con un consumidor de pruebas y proveedores simulados.

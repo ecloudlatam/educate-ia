@@ -41,6 +41,13 @@ final class SqlQuestionStore implements QuestionStore
                 );
             }
 
+            if (isset($config['generation_id'])) {
+                $completed = DB::table('question_generations')->where('id', $config['generation_id'])
+                    ->where('status', 'running')->where('user_id', $config['user_id'])->where('institution_id', $config['institution_id'])
+                    ->update(['active_key' => null, 'status' => 'completed', 'material_id' => $newMaterialId, 'updated_at' => now()]);
+                throw_unless($completed, new \RuntimeException('La solicitud de generación dejó de estar activa.'));
+            }
+
             return ['material_id' => $newMaterialId, 'scenario_material_id' => $scenarioMaterialId];
         });
     }

@@ -14,7 +14,9 @@
         "dompdf/dompdf": "^3.1",
         "filament/filament": "^3.2",
         "laravel/framework": "^13.17",
+        "laravel/reverb": "*",
         "laravel/tinker": "^3.0",
+        "predis/predis": "^3.0",
         "resend/resend-php": "^1.18",
         "saloonphp/laravel-plugin": "^5.0",
         "saloonphp/saloon": "^4.5"

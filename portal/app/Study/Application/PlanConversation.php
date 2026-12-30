@@ -15,7 +15,7 @@ final readonly class PlanConversation
     ];
 
     public function __construct(private IndexQueries $indexer, private BuildDocumentIndex $builder,
-        private PlanStore $store, private PlanningAgent $agent) {}
+        private PlanStore $store, private PlanningAgent $agent, private Ports\StudyDispatch $dispatch) {}
 
     public function createPlan(object $user, int $materialId, string $methodology, ?string $title, string $threadId): int
     {
@@ -41,7 +41,7 @@ final readonly class PlanConversation
                 : mb_substr(trim((string) ($source->document ?: $source->body)), 0, 12000);
         }
 
-        $response = $this->agent->overview([
+        $payload = [
             'material_id' => $materialId,
             'book_title' => (string) $source->title,
             'methodology' => $methodology,
@@ -49,12 +49,16 @@ final readonly class PlanConversation
             'sections' => $sections,
             'sample_excerpt' => $sampleExcerpt,
             'thread_id' => $threadId,
-        ]);
+        ];
 
         $planTitle = trim((string) $title) !== ''
             ? mb_substr(trim((string) $title), 0, 200)
             : mb_substr('Plan '.strtoupper($methodology).' · '.$source->title, 0, 200);
 
+        if ($this->dispatch->enabled()) {
+            return $this->dispatch->start($user, $source, $planTitle, $payload);
+        }
+        $response = $this->agent->overview($payload);
         $id = $this->store->create($user, $source, $materialId, $planTitle, $methodology, $threadId, $response);
         $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, $materialId, $source->group_id ?? null);
 
@@ -103,15 +107,24 @@ final readonly class PlanConversation
             'thread_id' => (string) $plan->thread_id,
         ];
 
-        $response = $this->agent->turn($basePayload);
+        if ($this->dispatch->enabled()) {
+            $this->dispatch->queueTurn($plan, $user, $basePayload);
+
+            return;
+        }
+        $this->applyTurn($plan, $user, $basePayload, $this->agent->turn($basePayload));
+    }
+
+    public function applyTurn(object $plan, object $user, array $basePayload, array $response, int $previousTokens = 0): ?array
+    {
+        $cleanMessage = $basePayload['user_message'];
         $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, (int) $plan->material_id, $plan->group_id);
-        $turnTokens = (int) ($response['total_tokens'] ?? 0);
+        $turnTokens = $previousTokens + (int) ($response['total_tokens'] ?? 0);
+        $resolvedPageStart = $basePayload['page_start'];
+        $resolvedPageEnd = $basePayload['page_end'];
+        $resolvedSectionIds = $basePayload['section_ids'];
 
-        $resolvedPageStart = $plan->page_start;
-        $resolvedPageEnd = $plan->page_end;
-        $resolvedSectionIds = $plan->section_ids ?? [];
-
-        if (($response['action'] ?? 'reply') === 'fetch_scope') {
+        if (! $basePayload['resolved_scope'] && ($response['action'] ?? 'reply') === 'fetch_scope') {
             $reqPageStart = isset($response['page_start']) ? (int) $response['page_start'] : null;
             $reqPageEnd = isset($response['page_end']) ? (int) $response['page_end'] : null;
             $reqSectionIds = array_values(array_map('intval', $response['section_ids'] ?? []));
@@ -129,7 +142,7 @@ final readonly class PlanConversation
                     'No encontré contenido indexado en ese rango de páginas o unidad. Revisa el índice del libro e indícame otro rango.',
                     ['stage' => $plan->stage, 'tokens' => $turnTokens]);
 
-                return;
+                return null;
             }
 
             $resolvedPageStart = (int) ($slice['page_start'] ?? $reqPageStart ?? 1);
@@ -145,13 +158,17 @@ final readonly class PlanConversation
                 'resolved_scope' => true,
             ];
 
-            $response = $this->agent->turn($secondPayload);
-            $this->store->recordConsumptionLogs($response['consumption_logs'] ?? [], $user, (int) $plan->material_id, $plan->group_id);
-            $turnTokens += (int) ($response['total_tokens'] ?? 0);
+            if ($this->dispatch->enabled()) {
+                return [$secondPayload, $turnTokens];
+            }
+
+            return $this->applyTurn($plan, $user, $secondPayload, $this->agent->turn($secondPayload), $turnTokens);
         }
 
         [$changes, $meta] = PlanRevision::resolve($plan, $response, $resolvedPageStart, $resolvedPageEnd, $resolvedSectionIds, $turnTokens);
         $this->store->commitTurn($plan, $cleanMessage, $changes, (string) ($response['assistant_message'] ?? ''), $meta);
+
+        return null;
     }
 
     private function ensureIndexed(int $materialId, object $source): void

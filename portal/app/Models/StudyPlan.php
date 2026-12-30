@@ -10,6 +10,8 @@ class StudyPlan extends Model
 {
     protected $table = 'study_plans';
 
+    protected $hidden = ['command_context'];
+
     protected $guarded = [];
 
     protected function casts(): array

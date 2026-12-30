@@ -134,6 +134,9 @@ class AppServiceProvider extends ServiceProvider
         Invitations\InvitationSender::class => InvitationAdapters\ResendInvitationSender::class,
         Proctoring\IncidentStore::class => ProctoringAdapters\SqlIncidentStore::class,
         Proctoring\IncidentCache::class => ProctoringAdapters\LaravelIncidentCache::class,
+        Questions\GenerationNotifier::class => QuestionAdapters\BroadcastGenerationNotifier::class,
+        Questions\QuestionOutbox::class => QuestionAdapters\SqlQuestionOutbox::class,
+        Questions\GenerationQueue::class => QuestionAdapters\DatabaseGenerationQueue::class,
         Questions\QuestionStore::class => QuestionAdapters\SqlQuestionStore::class,
         Roster\RosterStore::class => RosterAdapters\SqlRosterStore::class,
         Roster\SpreadsheetReader::class => RosterAdapters\XlsxReader::class,
@@ -145,6 +148,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->bind(\App\Study\Application\Ports\StudyDispatch::class, \App\Study\Infrastructure\StudyOutbox::class);
         $this->app->bind(StrikePolicy::class, fn () => new StrikePolicy(max(1, (int) config('exam.max_strikes', 3))));
         $this->app->bind(Questions\QuestionGenerator::class, fn ($app) => $app->make(
             filled(config('exam.internal_token')) ? QuestionAdapters\LangGraphQuestions::class : QuestionAdapters\GeminiQuestions::class

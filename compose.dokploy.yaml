@@ -5,11 +5,16 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
+      QUESTION_BUS_URL: ${QUESTION_BUS_URL-redis://question-bus:6379}
       HOST: "0.0.0.0"
       PORT: "8000"
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
       ELEVENLABS_AGENT_ID: ${ELEVENLABS_AGENT_ID:-}
+      GEMINI_CIRCUIT_FAILURES: ${GEMINI_CIRCUIT_FAILURES:-5}
+      GEMINI_CIRCUIT_COOLDOWN: ${GEMINI_CIRCUIT_COOLDOWN:-60}
+      ELEVENLABS_CIRCUIT_FAILURES: ${ELEVENLABS_CIRCUIT_FAILURES:-5}
+      ELEVENLABS_CIRCUIT_COOLDOWN: ${ELEVENLABS_CIRCUIT_COOLDOWN:-60}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       DATABASE_URL: ${AGENTS_DATABASE_URL:-${DB_URL}}
@@ -27,6 +32,7 @@ services:
       start_period: 15s
     networks:
       - educa
+      - question-messages
 
   vision:
     build:
@@ -57,6 +63,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
+      QUESTION_BUS_URL: ${QUESTION_BUS_URL-redis://question-bus:6379}
       PORT: "8080"
       APP_NAME: ${APP_NAME:-Educa IA}
       APP_ENV: ${APP_ENV:-production}
@@ -75,6 +82,17 @@ services:
       SESSION_LIFETIME: ${SESSION_LIFETIME:-120}
       SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
       QUEUE_CONNECTION: ${QUEUE_CONNECTION:-database}
+      BROADCAST_CONNECTION: ${BROADCAST_CONNECTION:-log}
+      REVERB_APP_ID: ${REVERB_APP_ID:-}
+      REVERB_APP_KEY: ${REVERB_APP_KEY:-}
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-}
+      REVERB_HOST: ${REVERB_HOST:-127.0.0.1}
+      REVERB_PORT: ${REVERB_PORT:-8081}
+      REVERB_SCHEME: ${REVERB_SCHEME:-http}
+      REVERB_SERVER_PORT: ${REVERB_SERVER_PORT:-8081}
+      REVERB_CLIENT_HOST: ${REVERB_CLIENT_HOST:-}
+      REVERB_CLIENT_PORT: ${REVERB_CLIENT_PORT:-443}
+      REVERB_CLIENT_SCHEME: ${REVERB_CLIENT_SCHEME:-https}
       CACHE_STORE: ${CACHE_STORE:-database}
       FILESYSTEM_DISK: ${FILESYSTEM_DISK:-local}
       AGENTS_URL: http://agents:8000
@@ -112,13 +130,26 @@ services:
       start_period: 30s
     networks:
       - educa
+      - question-messages
       - dokploy-network
 
+  question-bus:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - question_bus_data:/data
+    networks:
+      - question-messages
+
 volumes:
+  question_bus_data:
   references:
   portal_public:
 
 networks:
+  question-messages:
+    internal: true
   educa:
   dokploy-network:
     external: true

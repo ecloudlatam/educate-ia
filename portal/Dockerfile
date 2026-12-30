@@ -21,4 +21,4 @@ COPY ${SERVICE_ROOT}/Caddyfile /etc/frankenphp/Caddyfile
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["sh", "-ec", "php artisan migrate --force; php artisan schedule:work & php artisan queue:work --sleep=3 --tries=3 --timeout=360 & exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"]
+CMD ["sh", "-ec", "php artisan migrate --force; php artisan schedule:work & php artisan queue:work --sleep=3 --tries=3 --timeout=360 & if [ \"${BROADCAST_CONNECTION:-log}\" = \"reverb\" ]; then php artisan reverb:start --host=127.0.0.1 --port=${REVERB_SERVER_PORT:-8081} & fi; exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"]

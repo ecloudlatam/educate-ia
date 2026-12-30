@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'question_bus_url' => env('QUESTION_BUS_URL'),
     'ecuador_key' => env('ECUADORAPI_KEY'),
     'mineru_key' => env('MINERU_API_KEY'),
     'mineru_model' => env('MINERU_MODEL_VERSION') ?: 'vlm',

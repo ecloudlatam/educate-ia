@@ -16,6 +16,7 @@ use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
 use Filament\Panel;
 use Filament\Support\Colors\Color;
+use Filament\View\PanelsRenderHook;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
@@ -49,6 +50,7 @@ class PortalPanelsProvider extends ServiceProvider
             ->login(PortalLogin::class)
             ->brandName('Educa IA')
             ->colors(['primary' => Color::Teal])
+            ->renderHook(PanelsRenderHook::HEAD_END, fn () => view('filament.echo'))
             ->pages([Workspace::class])
             ->middleware([
                 EncryptCookies::class,
